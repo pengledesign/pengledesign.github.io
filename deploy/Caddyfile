@@ -6,8 +6,11 @@ copontop.net, www.copontop.net {
 	handle @portal {
 		reverse_proxy 127.0.0.1:3000
 	}
+	# Full website lives in /var/www/cop-on-top (kept, just not shown).
+	# To bring it back, change the next root to /var/www/cop-on-top and remove the try_files line.
 	handle {
-		root * /var/www/cop-on-top
+		root * /var/www/cop-on-top-soon
+		try_files {path} /index.html
 		file_server
 	}
 }

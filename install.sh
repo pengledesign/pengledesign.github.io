@@ -36,6 +36,12 @@ chmod 700 /var/lib/cop-on-top /etc/go2rtc
 echo "==> Publishing the website"
 rm -rf /var/www/cop-on-top/*
 cp -r /opt/cop-on-top/site/. /var/www/cop-on-top/
+# Coming-soon page (shown instead of the full site for now). Uses the site's logo images.
+mkdir -p /var/www/cop-on-top-soon/img
+rm -rf /var/www/cop-on-top-soon/*
+mkdir -p /var/www/cop-on-top-soon/img
+cp /opt/cop-on-top/comingsoon/index.html /var/www/cop-on-top-soon/index.html
+cp /opt/cop-on-top/site/img/logo-h-rev.png /opt/cop-on-top/site/img/mascot-peek.png /opt/cop-on-top/site/img/mascot.png /var/www/cop-on-top-soon/img/
 cp /opt/cop-on-top/deploy/Caddyfile /etc/caddy/Caddyfile
 
 mkdir -p /etc/cop-on-top && chmod 700 /etc/cop-on-top
