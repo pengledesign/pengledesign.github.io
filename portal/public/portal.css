@@ -161,6 +161,10 @@ td.num{font-variant-numeric:tabular-nums;color:var(--secure)}
 .clients{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:16px;align-items:start}
 .client{background:#fff;border:1.5px solid var(--line);border-radius:8px;padding:16px;display:grid;gap:12px;min-width:0;transition:border-color .15s,background .15s}
 .client header{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.client{grid-template-columns:minmax(0,1fr)}
+.client header>div{min-width:0}
+.client h3{overflow-wrap:anywhere}
+.add-row,.add-row select{width:100%;min-width:0}
 .client header small{font-size:12.5px;color:var(--secure)}
 .client .acts{display:flex;gap:6px;flex:none}
 .client.new{background:var(--secure-xlt);border-style:dashed}
