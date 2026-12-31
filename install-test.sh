@@ -94,6 +94,8 @@ test.copontop.net {
 }
 SITE
 
+grep -q "import /etc/caddy/sites/" /etc/caddy/Caddyfile || printf '\n# Extra sites (for example the test portal) live here.\nimport /etc/caddy/sites/*.caddy\n' >> /etc/caddy/Caddyfile
+
 echo "==> Starting test services"
 systemctl daemon-reload
 systemctl enable go2rtc-test cop-portal-test >/dev/null 2>&1
