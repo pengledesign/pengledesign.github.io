@@ -66,7 +66,7 @@ WorkingDirectory=$APP/portal
 Environment=COT_DATA=$DATA
 Environment=COT_PORT=3001
 Environment=COT_G2R_PORT=1985
-Environment=COT_BANNER=Test portal · not the real one
+Environment="COT_BANNER=Test portal · not the real one"
 ExecStart=/usr/bin/node $APP/portal/server.js
 Restart=always
 RestartSec=3
