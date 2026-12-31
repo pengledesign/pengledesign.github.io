@@ -219,21 +219,36 @@ async function syncStreams(force) {
 setInterval(() => syncStreams(false), 5 * 60 * 1000);
 
 // ---------------------------------------------------------------- camera HTTP (ISAPI) with Digest auth
-function digestHeader(h, method, uri, user, pass) {
+function parseAuth(h) {
   const p = {};
-  h.replace(/(\w+)=(?:"([^"]*)"|([^,\s]*))/g, (m, k, q, v) => { p[k.toLowerCase()] = q !== undefined ? q : v; });
-  const md5 = s => crypto.createHash('md5').update(s).digest('hex');
-  const ha1 = md5(`${user}:${p.realm}:${pass}`);
-  const ha2 = md5(`${method}:${uri}`);
-  const qop = p.qop ? p.qop.split(',')[0].trim() : '';
+  String(h).replace(/(\w+)=(?:"([^"]*)"|([^,\s]*))/g, (m, k, q, v) => { p[k.toLowerCase()] = q !== undefined ? q : v; });
+  return p;
+}
+function digestHeader(h, method, uri, user, pass) {
+  const p = parseAuth(h);
+  const algo = (p.algorithm || 'MD5').toUpperCase();
+  const H = s => crypto.createHash(/SHA-?256/.test(algo) ? 'sha256' : 'md5').update(s).digest('hex');
   const nc = '00000001', cnonce = crypto.randomBytes(8).toString('hex');
-  const response = qop ? md5(`${ha1}:${p.nonce}:${nc}:${cnonce}:${qop}:${ha2}`) : md5(`${ha1}:${p.nonce}:${ha2}`);
+  let ha1 = H(`${user}:${p.realm}:${pass}`);
+  if (/-SESS$/.test(algo)) ha1 = H(`${ha1}:${p.nonce}:${cnonce}`);
+  const ha2 = H(`${method}:${uri}`);
+  const qop = p.qop ? (p.qop.split(',').map(x => x.trim()).find(x => x === 'auth') || p.qop.split(',')[0].trim()) : '';
+  const response = qop ? H(`${ha1}:${p.nonce}:${nc}:${cnonce}:${qop}:${ha2}`) : H(`${ha1}:${p.nonce}:${ha2}`);
   let out = `Digest username="${user}", realm="${p.realm}", nonce="${p.nonce}", uri="${uri}", response="${response}"`;
   if (p.opaque) out += `, opaque="${p.opaque}"`;
   if (p.algorithm) out += `, algorithm=${p.algorithm}`;
   if (qop) out += `, qop=${qop}, nc=${nc}, cnonce="${cnonce}"`;
   return out;
 }
+// Node joins repeated WWW-Authenticate headers with ", " which mangles them. Read them one by one.
+function authHeaders(res) {
+  const out = [];
+  for (let i = 0; i < res.rawHeaders.length; i += 2) if (/^www-authenticate$/i.test(res.rawHeaders[i])) out.push(res.rawHeaders[i + 1]);
+  return out;
+}
+// Prefer plain MD5 Digest (what every camera supports), then any Digest.
+const isMd5 = x => !/algorithm=/i.test(x) || /algorithm="?MD5"?(?:[,\s]|$)/i.test(x);
+const pickDigest = list => list.find(x => /^digest/i.test(x) && isMd5(x)) || list.find(x => /^digest/i.test(x));
 function isapi(c, method, uri, body) {
   if (c.sess) return plainReq(c.host, c.webPort, method, uri, body, c.sess);
   return new Promise((resolve) => {
@@ -244,14 +259,13 @@ function isapi(c, method, uri, body) {
       const r = http.request({ host: c.host, port: c.webPort, method, path: uri, headers, timeout: 6000 }, res => {
         let d = ''; res.on('data', x => d += x);
         res.on('end', () => {
-          const wa = res.headers['www-authenticate'];
-          if (res.statusCode === 401 && !auth && wa) {
-            const list = Array.isArray(wa) ? wa : [wa];
-            const dig = list.find(x => /^digest/i.test(x));
+          const list = authHeaders(res);
+          if (res.statusCode === 401 && !auth && list.length) {
+            const dig = (c.algo ? list.find(x => new RegExp('algorithm="?' + c.algo, 'i').test(x)) : null) || pickDigest(list);
             if (dig) return go(digestHeader(dig, method, uri, c.camUser || '', c.camPass || ''));
             if (list.find(x => /^basic/i.test(x))) return go('Basic ' + Buffer.from(`${c.camUser}:${c.camPass}`).toString('base64'));
           }
-          resolve({ status: res.statusCode, body: d });
+          resolve({ status: res.statusCode, body: d, auth: list, sent: auth ? auth.replace(/response="[^"]*"/, 'response="…"') : null });
         });
       });
       r.on('timeout', () => r.destroy(new Error('timeout')));
@@ -506,6 +520,53 @@ async function setupWebUser(c, adminPass, finalPass) {
   return steps;
 }
 
+
+// Camera login check: shows exactly how the camera answers, without exposing passwords.
+function rtspProbe(c, ch) {
+  return new Promise(resolve => {
+    const url = `rtsp://${c.host}:${c.rtspPort}/Streaming/Channels/${ch}`;
+    const sock = net.connect(c.rtspPort, c.host);
+    let buf = '', step = 0, cseq = 1; const out = {};
+    const send = (auth) => sock.write(`DESCRIBE ${url} RTSP/1.0\r\nCSeq: ${cseq++}\r\nAccept: application/sdp\r\n${auth ? 'Authorization: ' + auth + '\r\n' : ''}User-Agent: cot\r\n\r\n`);
+    const done = () => { sock.destroy(); resolve(out); };
+    sock.setTimeout(6000, () => { out.error = out.error || 'timeout'; done(); });
+    sock.on('error', e => { out.error = e.message; done(); });
+    sock.on('connect', () => send(null));
+    sock.on('data', d => {
+      buf += d.toString('latin1');
+      const end = buf.indexOf('\r\n\r\n'); if (end < 0) return;
+      const head = buf.slice(0, end); buf = '';
+      const status = (head.match(/^RTSP\/1\.0 (\d+[^\r]*)/) || [])[1] || head.split('\r\n')[0];
+      const auths = head.split('\r\n').filter(l => /^www-authenticate:/i.test(l)).map(l => l.replace(/^[^:]+:\s*/, ''));
+      const server = (head.match(/\r\nServer:\s*([^\r]*)/i) || [])[1];
+      if (step === 0) {
+        out.noLogin = status; out.offers = auths.map(a => a.replace(/nonce="[^"]*"/, 'nonce="…"')); if (server) out.server = server;
+        const dig = pickDigest(auths);
+        if (!/^401/.test(status) || !dig) return done();
+        step = 1; send(digestHeader(dig, 'DESCRIBE', url, c.camUser || '', c.camPass || ''));
+      } else { out.withLogin = status; done(); }
+    });
+  });
+}
+async function camDiag(c) {
+  const out = { camera: c.name, user: c.camUser, passwordLength: (c.camPass || '').length };
+  const raw = await plainReq(c.host, c.webPort, 'GET', '/ISAPI/System/deviceInfo');
+  out.web = { noLogin: raw.status };
+  const r1 = await isapi(c, 'GET', '/ISAPI/System/deviceInfo');
+  out.web.offers = (r1.auth || []).map(a => a.replace(/nonce="[^"]*"/, 'nonce="…"'));
+  out.web.digest = r1.status + (r1.status !== 200 ? ' ' + (xmlVal(r1.body, 'subStatusCode') || xmlVal(r1.body, 'statusString') || '').trim() : '');
+  out.web.sent = r1.sent;
+  if (r1.status === 401) {
+    const s = await sessionLogin(c.host, c.webPort, c.camUser, c.camPass || '');
+    out.web.pageLogin = s.ok ? 'ok' : s.why;
+    if (s.ok) plainReq(c.host, c.webPort, 'PUT', '/ISAPI/Security/sessionLogout', null, s.sess);
+  }
+  out.video = await rtspProbe(c, c.channel || 102);
+  const g = await g2r('GET', '/api/streams?src=' + encodeURIComponent(c.id));
+  out.relay = String(g.body || g.status).replace(/rtsp:\/\/[^@\s"]*@/g, 'rtsp://***@').slice(0, 600);
+  return out;
+}
+
 async function setupCamera(b) {
   const host = clean(b.host, 100), webPort = port(b.webPort), rtspPort = port(b.rtspPort);
   const steps = [];
@@ -669,6 +730,12 @@ async function api(req, res, u, url) {
     db.users.forEach(x => { x.cameras = (x.cameras || []).filter(cid => cid !== id); });
     saveDb(); await g2r('DELETE', '/api/streams?src=' + encodeURIComponent(id)); await g2r('DELETE', '/api/streams?src=' + encodeURIComponent(id + '_hd'));
     return send(res, 200, { ok: true });
+  }
+  if (p === '/api/admin/diag' && m === 'POST') {
+    const b = await readJson(req);
+    const c = db.cameras.find(x => x.id === b.id);
+    if (!c) return send(res, 404, { error: 'Camera not found.' });
+    return send(res, 200, await camDiag(c));
   }
   if (p === '/api/admin/test' && m === 'POST') {
     const b = await readJson(req);
