@@ -14,7 +14,9 @@ const DATA_DIR = process.env.COT_DATA || '/var/lib/cop-on-top';
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const SETUP_FILE = path.join(DATA_DIR, 'setup-code.txt');
 const PUB = path.join(__dirname, 'public');
-const G2R = { host: '127.0.0.1', port: 1984 };
+const G2R = { host: '127.0.0.1', port: Number(process.env.COT_G2R_PORT || 1984) };
+// Test copy of the portal shows a banner so nobody mistakes it for the real one.
+const BANNER = process.env.COT_BANNER || '';
 const SESSION_MS = 12 * 3600 * 1000;
 
 // ---------------------------------------------------------------- storage
@@ -730,6 +732,7 @@ const SEC = { 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff', 'R
 function serveFile(res, file, extra = {}) {
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
+    if (BANNER && path.extname(file) === '.html') data = Buffer.from(String(data).replace(/<body([^>]*)>/, `<body$1><div style="position:sticky;top:0;z-index:9999;background:#ECF20C;color:#121C3F;font:800 13px/1 Inter,Arial,sans-serif;letter-spacing:.14em;text-transform:uppercase;text-align:center;padding:8px">${esc(BANNER)}</div>`));
     res.writeHead(200, Object.assign({ 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' }, SEC, extra));
     res.end(data);
   });

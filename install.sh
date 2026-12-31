@@ -42,6 +42,8 @@ rm -rf /var/www/cop-on-top-soon/*
 mkdir -p /var/www/cop-on-top-soon/img
 cp /opt/cop-on-top/comingsoon/index.html /var/www/cop-on-top-soon/index.html
 cp /opt/cop-on-top/site/img/logo-h-rev.png /opt/cop-on-top/site/img/mascot-peek.png /opt/cop-on-top/site/img/mascot.png /var/www/cop-on-top-soon/img/
+mkdir -p /etc/caddy/sites
+[ -f /etc/caddy/sites/00-placeholder.caddy ] || echo "# extra sites go in this folder" > /etc/caddy/sites/00-placeholder.caddy
 cp /opt/cop-on-top/deploy/Caddyfile /etc/caddy/Caddyfile
 
 mkdir -p /etc/cop-on-top && chmod 700 /etc/cop-on-top

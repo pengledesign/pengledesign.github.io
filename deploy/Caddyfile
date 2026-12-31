@@ -19,3 +19,6 @@ copontop.net, www.copontop.net {
 cop-on-top.com, www.cop-on-top.com {
 	redir https://copontop.net{uri} 301
 }
+
+# Extra sites (for example the test portal) live here.
+import /etc/caddy/sites/*.caddy
