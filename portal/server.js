@@ -330,40 +330,53 @@ function encodePwd(pw, o, irreversible) {
 }
 // The camera's web page encrypts user names and passwords ("security=1") when saving users.
 // Key: sha256 chain of the logged-in user's password, same as the page's _strToAESKey().
+// Firmware differs in exactly how it builds the key, so secCtx returns every likely recipe and
+// verifySec picks the one that decrypts the admin's own name. Nothing is changed while testing.
+const AES_K = 'AaBbCcDd1234!@#$';
 async function secCtx(c, user, pass) {
   const r = await isapi(c, 'GET', '/ISAPI/Security/capabilities?username=' + encodeURIComponent(user));
   if (r.status !== 200) return null;
   const m = r.body.match(/<securityVersion[^>]*opt="([^"]*)"/);
-  const ver = m ? Number(m[1].split(',').pop()) : 0;
-  const iter = Number(xmlVal(r.body, 'keyIterateNum')) || 0;
-  if (ver !== 1 || !iter) return null;
-  const a = xmlVal(r.body, 'isIrreversible') === 'true' ? sha256(user + xmlVal(r.body, 'salt') + pass) : pass;
-  let t = sha256(a + 'AaBbCcDd1234!@#$');
-  for (let i = 1; i < iter; i++) t = sha256(t);
-  return { ver, key: t.slice(0, 32) };
+  const vers = m ? m[1].split(',').map(Number) : [];
+  const ver = vers.includes(1) ? 1 : (vers[0] || 0);
+  const iter = Number(xmlVal(r.body, 'keyIterateNum')) || 100;
+  const salt = xmlVal(r.body, 'salt'), salt2 = xmlVal(r.body, 'salt2'), irr = xmlVal(r.body, 'isIrreversible') === 'true';
+  const info = `v${vers.join('/') || '?'} it${iter}${irr ? ' irr' : ''}${salt ? ' s1' : ''}${salt2 ? ' s2' : ''}`;
+  if (!ver) return { info, cands: [] };
+  const bases = [['p', pass]];
+  if (salt) { const h = sha256(user + salt + pass); bases.unshift(['h', h]); if (salt2) { bases.unshift(['h2', sha256(h + salt2)]); bases.push(['u2', sha256(user + salt2 + pass)]); } }
+  const cands = [];
+  for (const [bn, base] of bases) for (const mix of ['a', 'b']) for (const extra of [0, 1]) for (const b64 of [true, false]) {
+    let t = mix === 'a' ? sha256(base + AES_K) : sha256(sha256(base) + AES_K);
+    for (let i = 1; i < iter + extra; i++) t = sha256(t);
+    cands.push({ ver, key: t.slice(0, 32), b64, name: bn + mix + extra + (b64 ? '' : 'r') });
+  }
+  return { info, cands };
 }
 function aesEnc(ctx, iv, val) {
   const ci = crypto.createCipheriv('aes-128-cbc', Buffer.from(ctx.key, 'hex'), Buffer.from(iv, 'hex'));
-  return Buffer.concat([ci.update(Buffer.from(xmlEsc(val), 'utf8').toString('base64'), 'utf8'), ci.final()]).toString('hex');
+  const plain = ctx.b64 === false ? Buffer.from(xmlEsc(val), 'utf8') : Buffer.from(Buffer.from(xmlEsc(val), 'utf8').toString('base64'), 'utf8');
+  return Buffer.concat([ci.update(plain), ci.final()]).toString('hex');
 }
 function aesDec(ctx, iv, hex) {
   try {
     const de = crypto.createDecipheriv('aes-128-cbc', Buffer.from(ctx.key, 'hex'), Buffer.from(iv, 'hex'));
-    const b64 = Buffer.concat([de.update(Buffer.from(hex, 'hex')), de.final()]).toString('utf8');
-    return Buffer.from(b64, 'base64').toString('utf8');
+    const out = Buffer.concat([de.update(Buffer.from(hex, 'hex')), de.final()]).toString('utf8');
+    return ctx.b64 === false ? out : Buffer.from(out, 'base64').toString('utf8');
   } catch { return null; }
 }
 const newIv = () => crypto.createHash('md5').update(String(Date.now()) + Math.random()).digest('hex');
-// Prove the key works by reading the user list encrypted and decrypting our own name.
-// Returns 'ok', 'plain' (this firmware sends names unencrypted on reads, so the key can't be checked this way), or 'fail: why'.
-async function verifySec(c, ctx, user) {
-  const iv = newIv();
-  const r = await isapi(c, 'GET', `/ISAPI/Security/users?security=${ctx.ver}&iv=${iv}`);
-  if (r.status !== 200) return 'fail: users list ' + errText(r);
+// Read the user list encrypted once and find the recipe that decrypts our own name.
+// Returns { ctx } on success, { plain: true } if names come back unencrypted, or { why }.
+async function verifySec(c, sc, user) {
+  if (!sc.cands.length) return { why: 'no encryption offered (' + sc.info + ')' };
+  const iv = newIv(), ver = sc.cands[0].ver;
+  const r = await isapi(c, 'GET', `/ISAPI/Security/users?security=${ver}&iv=${iv}`);
+  if (r.status !== 200) return { why: 'users list ' + errText(r) };
   const raw = (r.body.match(/<userName>([^<]*)<\/userName>/g) || []).map(x => x.replace(/<\/?userName>/g, ''));
-  if (raw.map(x => aesDec(ctx, iv, x)).includes(user)) return 'ok';
-  if (raw.includes(user)) return 'plain';
-  return 'fail: names did not decrypt (' + raw.length + ' users)';
+  for (const k of sc.cands) if (raw.some(x => aesDec(k, iv, x) === user)) return { ctx: k };
+  if (raw.includes(user)) return { plain: true };
+  return { why: 'no recipe decrypted the names (' + sc.info + ', ' + raw.length + ' users, ' + sc.cands.length + ' tried)' };
 }
 function userXmlSec(ctx, iv, id, user, loginPw, pw, inherent) {
   const f = s => ctx ? aesEnc(ctx, iv, s) : xmlEsc(s);
@@ -456,6 +469,22 @@ async function configStream(c, ch, opts) {
   return okXml(p) ? { ok: true, detail: `${opts.width ? opts.width + '×' + opts.height + ', ' : ''}H.264, ${opts.fps} fps, ${opts.kbps} Kbps` } : { ok: false, detail: errText(p) };
 }
 
+// Set the camera clock from the internet (Arizona time, no daylight saving) so video timestamps are right.
+async function setupClock(c) {
+  const ntp = await isapi(c, 'GET', '/ISAPI/System/time/ntpServers/1');
+  let ntpOk = false;
+  if (ntp.status === 200) {
+    let x = setTag(setTag(ntp.body, 'addressingFormatType', 'hostname'), 'hostName', 'pool.ntp.org');
+    if (!/<hostName>/.test(x)) x = x.replace(/<\/addressingFormatType>/, '</addressingFormatType><hostName>pool.ntp.org</hostName>');
+    ntpOk = okXml(await isapi(c, 'PUT', '/ISAPI/System/time/ntpServers/1', x));
+  }
+  const t = await isapi(c, 'GET', '/ISAPI/System/time');
+  if (t.status !== 200) return { label: 'Clock', ok: false, detail: 'could not read (not critical)' };
+  const x = setTag(setTag(t.body, 'timeMode', ntpOk ? 'NTP' : 'manual'), 'timeZone', 'MST+7:00:00');
+  const ok = okXml(await isapi(c, 'PUT', '/ISAPI/System/time', x));
+  return { label: 'Clock', ok: ok && ntpOk, detail: ok && ntpOk ? 'internet time, Arizona' : (ntpOk ? 'time zone not saved' : 'internet time server not saved') + ' (not critical)' };
+}
+
 async function setupWebUser(c, adminPass, finalPass) {
   const steps = [];
   const users = await isapi(c, 'GET', '/ISAPI/Security/users');
@@ -472,12 +501,12 @@ async function setupWebUser(c, adminPass, finalPass) {
   let ctx = null, wc0 = c;
   for (const [label, client] of [['digest', c], ['session', aSess.ok ? { host: c.host, webPort: c.webPort, sess: aSess.sess } : null]]) {
     if (!client || ctx) continue;
-    const k = await secCtx(client, 'admin', adminPass);
-    if (!k) { diag.push(label + ': no key'); continue; }
-    const v = await verifySec(client, k, 'admin');
-    if (v === 'ok') { ctx = k; wc0 = client; diag.push(label + ': encryption verified'); }
-    else if (v === 'plain') { ctx = k; wc0 = client; diag.push(label + ': reads not encrypted, using standard key'); }
-    else diag.push(label + ': ' + v);
+    const sc = await secCtx(client, 'admin', adminPass);
+    if (!sc) { diag.push(label + ': no security info'); continue; }
+    const v = await verifySec(client, sc, 'admin');
+    if (v.ctx) { ctx = v.ctx; wc0 = client; diag.push(label + ': encryption verified (' + v.ctx.name + ')'); }
+    else if (v.plain) { ctx = sc.cands[0]; wc0 = client; diag.push(label + ': reads not encrypted, using standard key'); }
+    else diag.push(label + ': ' + v.why);
   }
   if (!ctx) {
     if (aSess.ok) plainReq(c.host, c.webPort, 'PUT', '/ISAPI/Security/sessionLogout', null, aSess.sess);
@@ -512,7 +541,8 @@ async function setupWebUser(c, adminPass, finalPass) {
   const s = await sessionLogin(c.host, c.webPort, 'webportal', temp);
   if (!s.ok) { steps.push({ label: 'Activate login', ok: false, detail: s.why }); return steps; }
   const wc = { host: c.host, webPort: c.webPort, sess: s.sess };
-  const wctx = ctx ? await secCtx(wc, 'webportal', temp) : null;
+  let wctx = null;
+  if (ctx) { const wsc = await secCtx(wc, 'webportal', temp); wctx = wsc && (wsc.cands.find(k => k.name === ctx.name) || wsc.cands[0]); }
   iv = newIv();
   const ch = await isapi(wc, 'PUT', '/ISAPI/Security/users/' + u.id + secQ(wctx, iv), userXmlSec(wctx, iv, u.id, 'webportal', temp, finalPass, u.inherent));
   steps.push({ label: 'Activate login', ok: okXml(ch), detail: okXml(ch) ? 'done' : errText(ch) });
@@ -583,6 +613,7 @@ async function setupCamera(b) {
     const s2 = await configStream(admin, 103, { kbps: 2048, fps: 10, gop: 20, width: 1920, height: 1080 });
     steps.push({ label: 'HD stream', ok: s2.ok, detail: s2.detail });
     if (s2.ok) hd = 103;
+    steps.push(await setupClock(admin));
     const ws = await setupWebUser(admin, admin.camPass, portalPass);
     steps.push(...ws);
     // If the login setup didn't finish, keep the camera's old working password instead of saving the new one.
