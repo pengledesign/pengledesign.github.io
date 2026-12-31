@@ -341,12 +341,15 @@ function aesDec(ctx, iv, hex) {
 }
 const newIv = () => crypto.createHash('md5').update(String(Date.now()) + Math.random()).digest('hex');
 // Prove the key works by reading the user list encrypted and decrypting our own name.
+// Returns 'ok', 'plain' (this firmware sends names unencrypted on reads, so the key can't be checked this way), or 'fail: why'.
 async function verifySec(c, ctx, user) {
   const iv = newIv();
   const r = await isapi(c, 'GET', `/ISAPI/Security/users?security=${ctx.ver}&iv=${iv}`);
-  if (r.status !== 200) return false;
-  const names = (r.body.match(/<userName>([^<]*)<\/userName>/g) || []).map(x => aesDec(ctx, iv, x.replace(/<\/?userName>/g, '')));
-  return names.includes(user);
+  if (r.status !== 200) return 'fail: users list ' + errText(r);
+  const raw = (r.body.match(/<userName>([^<]*)<\/userName>/g) || []).map(x => x.replace(/<\/?userName>/g, ''));
+  if (raw.map(x => aesDec(ctx, iv, x)).includes(user)) return 'ok';
+  if (raw.includes(user)) return 'plain';
+  return 'fail: names did not decrypt (' + raw.length + ' users)';
 }
 function userXmlSec(ctx, iv, id, user, loginPw, pw, inherent) {
   const f = s => ctx ? aesEnc(ctx, iv, s) : xmlEsc(s);
@@ -457,8 +460,10 @@ async function setupWebUser(c, adminPass, finalPass) {
     if (!client || ctx) continue;
     const k = await secCtx(client, 'admin', adminPass);
     if (!k) { diag.push(label + ': no key'); continue; }
-    if (await verifySec(client, k, 'admin')) { ctx = k; wc0 = client; diag.push(label + ': encryption verified'); }
-    else diag.push(label + ': key not verified');
+    const v = await verifySec(client, k, 'admin');
+    if (v === 'ok') { ctx = k; wc0 = client; diag.push(label + ': encryption verified'); }
+    else if (v === 'plain') { ctx = k; wc0 = client; diag.push(label + ': reads not encrypted, using standard key'); }
+    else diag.push(label + ': ' + v);
   }
   if (!ctx) {
     if (aSess.ok) plainReq(c.host, c.webPort, 'PUT', '/ISAPI/Security/sessionLogout', null, aSess.sess);

@@ -65,7 +65,7 @@
         <h3>Add a tower</h3>
         <label for="tHost">Tower static IP<input id="tHost" placeholder="75.122.251.0" inputmode="decimal" required><span class="hint">Just the number, from the Milesight or T-Mobile.</span></label>
         <label for="tSite">Site name<input id="tSite" placeholder="Maricopa" required><span class="hint">Shown to clients above the camera names.</span></label>
-        <label for="tAdmin" class="full">Hikvision camera admin password<input id="tAdmin" type="password" autocomplete="off" required><span class="hint">The password for the <b>red Hikvision login page</b> on the cameras themselves. Not your Cop On Top login. Used once for setup and never saved.</span></label>
+        <label for="tAdmin" class="full">Hikvision camera admin password<input id="tAdmin" type="password" name="hik-admin-once" autocomplete="new-password" data-lpignore="true" data-1p-ignore required><span class="hint">The password for the <b>red Hikvision login page</b> on the cameras themselves. Not your Cop On Top login. Used once for setup and never saved.</span></label>
         <label class="check full" for="tAuto"><input type="checkbox" id="tAuto" checked> Set up the cameras for the portal automatically (recommended)</label>
         <label for="tPortal" class="full"><span id="tPortalLabel">Portal's camera login password (filled in for you)</span><span class="pw-row"><input id="tPortal" autocomplete="off" spellcheck="false"><button type="button" class="btn btn-line btn-sm" id="tGen">Random</button></span><span class="hint" id="tPortalHint">The portal uses this behind the scenes. You don't need to remember it.</span></label>
         <details class="full"><summary class="hint" style="cursor:pointer">Advanced</summary>
