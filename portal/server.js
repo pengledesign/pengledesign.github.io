@@ -346,7 +346,7 @@ async function secCtx(c, user, pass) {
   const info = `v${vers.join('/') || '?'} it${iter}${irr ? ' irr' : ''}${salt ? ' s1' : ''}${salt2 ? ' s2' : ''}`;
   if (!ver) return { info, cands: [] };
   const bases = [['p', pass]];
-  if (salt) { const h = sha256(user + salt + pass); bases.unshift(['h', h]); if (salt2) { bases.unshift(['h2', sha256(h + salt2)]); bases.push(['u2', sha256(user + salt2 + pass)]); } }
+  if (salt) { const h = sha256(user + salt + pass); bases.unshift(['h', h]); bases.push(['hz', sha256(user + salt + '\0'.repeat(Math.max(0, 64 - Buffer.byteLength(salt))) + pass)]); if (salt2) { bases.unshift(['h2', sha256(h + salt2)]); bases.push(['u2', sha256(user + salt2 + pass)]); } }
   const cands = [];
   for (const [bn, base] of bases) for (const mix of ['a', 'b']) for (const extra of [0, 1]) for (const b64 of [true, false]) {
     let t = mix === 'a' ? sha256(base + AES_K) : sha256(sha256(base) + AES_K);
@@ -355,16 +355,26 @@ async function secCtx(c, user, pass) {
   }
   return { info, cands };
 }
+// Hikvision pads with zeros, not the usual PKCS#7 (ISAPI developer guide, AESEncryption sample).
 function aesEnc(ctx, iv, val) {
   const ci = crypto.createCipheriv('aes-128-cbc', Buffer.from(ctx.key, 'hex'), Buffer.from(iv, 'hex'));
-  const plain = ctx.b64 === false ? Buffer.from(xmlEsc(val), 'utf8') : Buffer.from(Buffer.from(xmlEsc(val), 'utf8').toString('base64'), 'utf8');
+  ci.setAutoPadding(false);
+  let plain = ctx.b64 === false ? Buffer.from(String(val), 'utf8') : Buffer.from(Buffer.from(String(val), 'utf8').toString('base64'), 'utf8');
+  if (plain.length % 16) plain = Buffer.concat([plain, Buffer.alloc(16 - plain.length % 16)]);
   return Buffer.concat([ci.update(plain), ci.final()]).toString('hex');
 }
 function aesDec(ctx, iv, hex) {
   try {
+    const raw = Buffer.from(hex, 'hex');
+    if (!raw.length || raw.length % 16) return null;
     const de = crypto.createDecipheriv('aes-128-cbc', Buffer.from(ctx.key, 'hex'), Buffer.from(iv, 'hex'));
-    const out = Buffer.concat([de.update(Buffer.from(hex, 'hex')), de.final()]).toString('utf8');
-    return ctx.b64 === false ? out : Buffer.from(out, 'base64').toString('utf8');
+    de.setAutoPadding(false);
+    let out = Buffer.concat([de.update(raw), de.final()]);
+    const last = out[out.length - 1];
+    if (last > 0 && last <= 16 && out.subarray(out.length - last).every(x => x === last)) out = out.subarray(0, out.length - last);
+    let end = out.length; while (end > 0 && out[end - 1] === 0) end--;
+    const txt = out.subarray(0, end).toString('utf8');
+    return ctx.b64 === false ? txt : Buffer.from(txt, 'base64').toString('utf8');
   } catch { return null; }
 }
 const newIv = () => crypto.createHash('md5').update(String(Date.now()) + Math.random()).digest('hex');
@@ -376,13 +386,16 @@ async function verifySec(c, sc, user) {
   const r = await isapi(c, 'GET', `/ISAPI/Security/users?security=${ver}&iv=${iv}`);
   if (r.status !== 200) return { why: 'users list ' + errText(r) };
   const raw = (r.body.match(/<userName>([^<]*)<\/userName>/g) || []).map(x => x.replace(/<\/?userName>/g, ''));
-  for (const k of sc.cands) if (raw.some(x => aesDec(k, iv, x) === user)) return { ctx: k };
+  for (const k of sc.cands) if (raw.some(x => aesDec(k, iv, x) === user)) return { ctx: Object.assign({ encNames: true }, k) };
+  // Guide: security=1 encrypts only passwords. If names come back plain, prove the key on a password-free read isn't possible,
+  // so use the guide's standard recipe and leave names unencrypted.
   if (raw.includes(user)) return { plain: true };
   return { why: 'no recipe decrypted the names (' + sc.info + ', ' + raw.length + ' users, ' + sc.cands.length + ' tried)' };
 }
 function userXmlSec(ctx, iv, id, user, loginPw, pw, inherent) {
   const f = s => ctx ? aesEnc(ctx, iv, s) : xmlEsc(s);
-  return `<?xml version="1.0" encoding="UTF-8"?><User><id>${id}</id><userName>${f(user)}</userName><loginPassword>${f(loginPw)}</loginPassword><password>${f(pw)}</password><bondIpList><bondIp><id>1</id><ipAddress>0.0.0.0</ipAddress><ipv6Address>::</ipv6Address></bondIp></bondIpList><macAddress></macAddress><userLevel>Operator</userLevel><attribute><inherent>${inherent || 'false'}</inherent></attribute></User>`;
+  const n = ctx && ctx.encNames !== false ? f(user) : xmlEsc(user);
+  return `<?xml version="1.0" encoding="UTF-8"?><User><id>${id}</id><userName>${n}</userName><loginPassword>${f(loginPw)}</loginPassword><password>${f(pw)}</password><bondIpList><bondIp><id>1</id><ipAddress>0.0.0.0</ipAddress><ipv6Address>::</ipv6Address></bondIp></bondIpList><macAddress></macAddress><userLevel>Operator</userLevel><attribute><inherent>${inherent || 'false'}</inherent></attribute></User>`;
 }
 const secQ = (ctx, iv) => ctx ? `?security=${ctx.ver}&iv=${iv}` : '';
 
@@ -538,7 +551,7 @@ async function setupWebUser(c, adminPass, finalPass) {
     if (!sc) { diag.push(label + ': no security info'); continue; }
     const v = await verifySec(client, sc, 'admin');
     if (v.ctx) { ctx = v.ctx; wc0 = client; diag.push(label + ': encryption verified (' + v.ctx.name + ')'); }
-    else if (v.plain) { ctx = sc.cands[0]; wc0 = client; diag.push(label + ': reads not encrypted, using standard key'); }
+    else if (v.plain) { ctx = Object.assign({ encNames: false }, sc.cands.find(k => k.name === 'ha0') || sc.cands[0]); wc0 = client; diag.push(label + ': reads not encrypted, using standard key'); }
     else diag.push(label + ': ' + v.why);
   }
   if (!ctx) {
@@ -557,7 +570,7 @@ async function setupWebUser(c, adminPass, finalPass) {
   }
   if (aSess.ok) plainReq(c.host, c.webPort, 'PUT', '/ISAPI/Security/sessionLogout', null, aSess.sess);
   if (!okXml(r)) return [{ label: 'Website login', ok: false, detail: (u ? 'update' : 'create') + ' failed: ' + errText(r) }];
-  steps.push({ label: 'Website login (webportal)', ok: true, detail: (ctx ? 'encrypted' : 'plain') + ' · ' + diag.join('; ') });
+  steps.push({ label: 'Website login (webportal)', ok: true, detail: (ctx ? 'encrypted' : 'plain') + ' · ' + diag.join('; '), tempPass: temp });
 
   steps.push(await setPortalPerms(c, u.id));
 
@@ -567,7 +580,7 @@ async function setupWebUser(c, adminPass, finalPass) {
   if (!s.ok) { steps.push({ label: 'Activate login', ok: false, detail: s.why }); return steps; }
   const wc = { host: c.host, webPort: c.webPort, sess: s.sess };
   let wctx = null;
-  if (ctx) { const wsc = await secCtx(wc, 'webportal', temp); wctx = wsc && (wsc.cands.find(k => k.name === ctx.name) || wsc.cands[0]); }
+  if (ctx) { const wsc = await secCtx(wc, 'webportal', temp); const k = wsc && (wsc.cands.find(k => k.name === ctx.name) || wsc.cands[0]); wctx = k ? Object.assign({ encNames: ctx.encNames }, k) : null; }
   iv = newIv();
   const ch = await isapi(wc, 'PUT', '/ISAPI/Security/users/' + u.id + secQ(wctx, iv), userXmlSec(wctx, iv, u.id, 'webportal', temp, finalPass, u.inherent));
   steps.push({ label: 'Activate login', ok: okXml(ch), detail: okXml(ch) ? 'done' : errText(ch) });
@@ -644,7 +657,11 @@ async function setupCamera(b) {
     steps.push(...ws);
     // If the login setup didn't finish, keep the camera's old working password instead of saving the new one.
     const ex0 = db.cameras.find(x => x.host === host && x.webPort === webPort);
-    if (ws.some(x => !x.ok && /Website login|Activate/.test(x.label)) && ex0 && ex0.camPass) portalPass = ex0.camPass;
+    const created = ws.find(x => x.tempPass);
+    const activated = ws.some(x => x.label === 'Activate login' && x.ok);
+    if (created && !activated) portalPass = created.tempPass; // the camera now has the temporary password; keep them in step
+    else if (!created && ws.some(x => !x.ok && /Website login/.test(x.label)) && ex0 && ex0.camPass) portalPass = ex0.camPass;
+    ws.forEach(x => delete x.tempPass);
   } else hd = port(b.hdChannel) || null;
   const test = await isapi({ host, webPort, camUser: 'webportal', camPass: portalPass }, 'GET', '/ISAPI/System/deviceInfo');
   steps.push({ label: 'Portal can log in to camera', ok: test.status === 200, detail: test.status === 200 ? 'yes' : test.status === 401 ? 'webportal password rejected' : errText(test) });
