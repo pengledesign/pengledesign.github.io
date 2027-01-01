@@ -8,6 +8,13 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Saira:wght@600;700&display=swap">
 <link rel="stylesheet" href="/portal/portal.css">
+<style>
+.tick-box{display:grid;gap:8px;padding:12px;border:1px dashed var(--p-line,#c9d0e0);border-radius:6px}
+.tick-row{display:grid;grid-template-columns:220px minmax(0,1fr);gap:10px}
+.tick-row .grow{min-width:0}
+.tick-presets{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+@media (max-width:640px){.tick-row{grid-template-columns:1fr}}
+</style>
 </head>
 <body class="admin">
 <header class="topbar">
@@ -92,6 +99,15 @@
       <label for="cPass">Hikvision "webportal" password<input id="cPass" type="password" autocomplete="new-password">
         <span class="hint" id="cPassHint">The password for the webportal user on the camera.</span></label>
       <label class="check full" for="cPtz"><input type="checkbox" id="cPtz" checked> This camera can pan, tilt and zoom</label>
+      <div class="full tick-box">
+        <label class="check" for="cTickOn"><input type="checkbox" id="cTickOn"> Show scrolling text over this camera</label>
+        <div class="tick-row">
+          <label for="cTickStyle">Style<select id="cTickStyle"><option value="label">Small label (for clients)</option><option value="big">Big (demo and test cameras)</option></select></label>
+          <label for="cTickText" class="grow">Text<input id="cTickText" maxlength="120" placeholder="Camera 1 · 7-Eleven on Main St"></label>
+        </div>
+        <div class="tick-presets"><span class="hint">Quick fill:</span><button type="button" class="btn btn-line btn-sm" id="tpLabel">Client label</button><button type="button" class="btn btn-line btn-sm" id="tpDemo">Demo camera</button></div>
+        <span class="hint">Shows on top of the live video for everyone who can see this camera. Changes show the next time they open it.</span>
+      </div>
       <details class="full"><summary class="hint" style="cursor:pointer">Advanced</summary>
         <label for="cChan" style="margin-top:10px;max-width:220px">Stream channel<input id="cChan" inputmode="numeric" value="102">
           <span class="hint">102 is the lower-data sub-stream. 101 is full quality.</span></label>
@@ -462,6 +478,8 @@ function renderCams() {
     cr.appendChild(tr);
   }
 }
+$('tpLabel').onclick = () => { $('cTickText').value = [$('cName').value, $('cSite').value].filter(Boolean).join(' · '); $('cTickStyle').value = 'label'; $('cTickOn').checked = true; };
+$('tpDemo').onclick = () => { $('cTickText').value = 'DEMO CAMERA · COP ON TOP · NOT FOR USE'; $('cTickStyle').value = 'big'; $('cTickOn').checked = true; };
 function openCam(c) {
   editCam = c || null;
   $('camFormTitle').textContent = c ? 'Edit ' + c.name : 'Add camera';
@@ -470,6 +488,8 @@ function openCam(c) {
   $('cWeb').value = c ? c.webPort : ''; $('cRtsp').value = c ? c.rtspPort : '';
   $('cUser').value = c ? c.camUser : 'webportal'; $('cPass').value = '';
   $('cPassHint').textContent = c && c.hasPass ? 'Leave blank to keep the current password.' : 'The password for the webportal user on the camera.';
+  const tk = (c && c.ticker) || { on: false, text: '', style: 'label' };
+  $('cTickOn').checked = !!tk.on; $('cTickText').value = tk.text || ''; $('cTickStyle').value = tk.style === 'big' ? 'big' : 'label';
   $('cPtz').checked = c ? c.ptz : true; $('cChan').value = c ? c.channel : 102; $('cHd').value = c ? (c.hdChannel || '') : 103;
   $('camErr').hidden = true; $('camForm').hidden = false; $('cName').focus();
 }
@@ -479,7 +499,8 @@ $('camForm').onsubmit = async ev => {
   ev.preventDefault(); $('camErr').hidden = true; $('camSave').disabled = true;
   try {
     await call('POST', '/api/admin/cameras', { id: editCam && editCam.id, name: $('cName').value, site: $('cSite').value, host: $('cHost').value,
-      webPort: $('cWeb').value, rtspPort: $('cRtsp').value, camUser: $('cUser').value, camPass: $('cPass').value, ptz: $('cPtz').checked, channel: $('cChan').value, hdChannel: $('cHd').value });
+      webPort: $('cWeb').value, rtspPort: $('cRtsp').value, camUser: $('cUser').value, camPass: $('cPass').value, ptz: $('cPtz').checked, channel: $('cChan').value, hdChannel: $('cHd').value,
+      ticker: { on: $('cTickOn').checked, text: $('cTickText').value, style: $('cTickStyle').value } });
     $('camForm').hidden = true; toast('Camera saved'); await load();
   } catch (e) { $('camErr').textContent = e.message; $('camErr').hidden = false; }
   $('camSave').disabled = false;

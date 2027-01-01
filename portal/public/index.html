@@ -10,13 +10,15 @@
 <link rel="stylesheet" href="/portal/portal.css">
 <script type="module" src="/portal/vendor/video-stream.js"></script>
 <style>
-.nye{position:absolute;left:0;right:0;top:10%;z-index:5;pointer-events:none;overflow:hidden;white-space:nowrap}
-.nye span{display:inline-block;padding-left:100%;animation:nye 20s linear infinite;font:900 clamp(18px,3.4vw,38px)/1.1 Saira,Inter,Arial,sans-serif;letter-spacing:.04em;color:#ECF20C;
-  text-shadow:0 0 6px #000,2px 2px 0 #121C3F,-2px -2px 0 #121C3F,0 0 18px rgba(236,242,12,.7)}
-.wm{position:absolute;right:2.5%;bottom:4%;z-index:4;width:clamp(70px,14%,150px);opacity:.55;pointer-events:none;filter:drop-shadow(0 1px 3px rgba(0,0,0,.8))}
-.nye-logo{height:1.15em;vertical-align:-.22em;margin:0 .35em;filter:drop-shadow(0 0 4px #000) drop-shadow(0 0 10px rgba(236,242,12,.55))}
-@keyframes nye{from{transform:translateX(0)}to{transform:translateX(-100%)}}
-@media (prefers-reduced-motion:reduce){.nye span{animation-duration:40s}}
+.ticker{position:absolute;left:0;right:0;z-index:5;pointer-events:none;overflow:hidden;white-space:nowrap}
+.ticker span{display:inline-block;padding-left:100%;animation:tick 18s linear infinite}
+.ticker.label{bottom:0;background:rgba(18,28,63,.72);padding:6px 0;border-top:2px solid #ECF20C}
+.ticker.label span{font:700 clamp(12px,1.6vw,17px)/1.2 Inter,Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#fff;animation-duration:22s}
+.ticker.big{top:50%;transform:translateY(-50%) rotate(-8deg);left:-10%;right:-10%;opacity:.6}
+.ticker.big span{font:900 clamp(26px,6vw,72px)/1.1 Saira,Inter,Arial,sans-serif;letter-spacing:.04em;color:#ECF20C;text-transform:uppercase;text-shadow:0 0 6px #000,3px 3px 0 #121C3F,-2px -2px 0 #121C3F;animation-duration:16s}
+#viewer:has(.ticker.label:not([hidden])) .wm{bottom:calc(4% + 34px)}
+@keyframes tick{from{transform:translateX(0)}to{transform:translateX(-100%)}}
+@media (prefers-reduced-motion:reduce){.ticker span{animation-duration:60s}}
 </style>
 </head>
 <body>
@@ -50,7 +52,7 @@
       <div class="stage-body">
         <div class="viewer" id="viewer">
           <img class="wm" src="/img/logo-h-rev.png" alt="" aria-hidden="true">
-          <div class="nye" id="nye" hidden><span>HAPPY NEW YEAR, DAD!</span></div>
+          <div class="ticker" id="ticker" hidden><span id="tickerText"></span></div>
           <div class="overlay" id="ov"><div><div class="spinner"></div><strong>Connecting</strong>Starting the live feed…</div></div>
         </div>
         <div class="rail">
@@ -172,6 +174,9 @@ function select(c) {
   $('quality').hidden = !c.hd;
   setQuality('sd', false);
   $('ptzMsg').textContent = '';
+  const tk = c.ticker;
+  $('ticker').hidden = !tk;
+  if (tk) { $('ticker').className = 'ticker ' + (tk.style === 'big' ? 'big' : 'label'); $('tickerText').textContent = (tk.text + '\u2003\u2003\u2003').repeat(tk.style === 'big' ? 2 : 3); }
   renderList();
   lastActive = Date.now();
   startPlayer();
@@ -207,9 +212,6 @@ function tickHd() {
 }
 setInterval(tickHd, 1000);
 document.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => { if (b.dataset.q !== quality) setQuality(b.dataset.q); }));
-
-// ---------- New Year's marquee, Dec 31 to Jan 2 only
-{ const d = new Date(), md = (d.getMonth() + 1) * 100 + d.getDate(); if (md >= 1231 || md <= 102) $('nye').hidden = false; }
 
 // ---------- PTZ
 let moveTimer = 0, moveDir = null, activeBtn = null, moveStart = 0, stopLater = 0;

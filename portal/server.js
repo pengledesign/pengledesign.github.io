@@ -82,8 +82,10 @@ function readJson(req) {
   });
 }
 const publicUser = u => ({ id: u.id, name: u.name, username: u.username, role: u.role, cameras: u.cameras || [] });
-const publicCam = c => ({ id: c.id, name: c.name, site: c.site, ptz: !!c.ptz, hd: !!c.hdChannel });
-const adminCam = c => ({ id: c.id, name: c.name, site: c.site, host: c.host, webPort: c.webPort, rtspPort: c.rtspPort, channel: c.channel, hdChannel: c.hdChannel || null, ptz: !!c.ptz, camUser: c.camUser, hasPass: !!c.camPass });
+// Scrolling text over the video, set per camera by an admin. style: 'label' (small strip) or 'big' (demo watermark).
+const tickerOut = c => c.ticker && c.ticker.on && c.ticker.text ? { text: c.ticker.text, style: c.ticker.style } : null;
+const publicCam = c => ({ id: c.id, name: c.name, site: c.site, ptz: !!c.ptz, hd: !!c.hdChannel, ticker: tickerOut(c) });
+const adminCam = c => ({ id: c.id, name: c.name, site: c.site, host: c.host, webPort: c.webPort, rtspPort: c.rtspPort, channel: c.channel, hdChannel: c.hdChannel || null, ptz: !!c.ptz, camUser: c.camUser, hasPass: !!c.camPass, ticker: c.ticker || { on: false, text: '', style: 'label' } });
 function camsFor(u) {
   return u.role === 'admin' ? db.cameras : db.cameras.filter(c => (u.cameras || []).includes(c.id));
 }
@@ -750,6 +752,7 @@ async function api(req, res, u, url) {
       channel: port(b.channel) || 102, hdChannel: port(b.hdChannel), ptz: !!b.ptz, camUser: clean(b.camUser, 40),
     });
     if (b.camPass) cam.camPass = String(b.camPass).slice(0, 100);
+    if (b.ticker && typeof b.ticker === 'object') cam.ticker = { on: !!b.ticker.on, text: clean(b.ticker.text, 120), style: b.ticker.style === 'big' ? 'big' : 'label' };
     if (!existing) db.cameras.push(cam);
     saveDb();
     await pushStream(cam);
