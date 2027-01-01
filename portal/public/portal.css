@@ -94,6 +94,8 @@ input:focus,select:focus{outline:none;border-color:var(--police);box-shadow:0 0 
 .zoom .pbtn svg{width:18px;height:18px}
 .rail-btn{width:100%;color:var(--p-text);border-color:var(--p-line)}
 .rail-btn:hover{color:#fff;border-color:var(--p-dim)}
+.btn-lime,.rail-btn.btn-lime,.rail-btn.btn-lime:hover{color:var(--navy);border-color:var(--lime)}
+.btn-lime:hover{background:#DDE30A}
 .pbtn{background:var(--p-panel-2);border:1px solid var(--p-line);border-radius:6px;color:var(--p-text);cursor:pointer;display:grid;place-items:center;user-select:none;-webkit-user-select:none;touch-action:none;font:700 11px var(--f-body);letter-spacing:.08em;min-height:52px}
 .pbtn svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
 .pbtn:hover{border-color:#3A4878}
