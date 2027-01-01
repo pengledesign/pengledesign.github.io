@@ -211,7 +211,7 @@ async function syncStreams(force) {
     const names = Object.keys(streamDefs(c)); names.forEach(n => want.add(n));
     if (force || names.some(n => !have[n])) await pushStream(c);
   }
-  for (const name of Object.keys(have)) if (!want.has(name)) await g2r('DELETE', '/api/streams?src=' + encodeURIComponent(name));
+  for (const name of Object.keys(have)) if (!want.has(name) && !/_(pb|clip)_/.test(name)) await g2r('DELETE', '/api/streams?src=' + encodeURIComponent(name));
   return true;
 }
 (async function initialSync() {
@@ -679,6 +679,30 @@ async function setupCamera(b) {
   return { steps, id: cam.id };
 }
 
+// ---------------------------------------------------------------- playback from the camera's SD card
+// Hikvision cameras treat search times as their own local clock, written with a Z.
+const PB_RE = /^\d{8}T\d{6}Z$/;
+const compactToIso = t => `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6, 8)}T${t.slice(9, 11)}:${t.slice(11, 13)}:${t.slice(13, 15)}Z`;
+const isoToCompact = t => t.replace(/[-:]/g, '').replace(/\.\d+/, '');
+async function recSearch(c, date) {
+  const spans = [];
+  for (let pos = 0, page = 0; page < 6; page++) {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?><CMSearchDescription><searchID>${crypto.randomUUID().toUpperCase()}</searchID><trackList><trackID>101</trackID></trackList><timeSpanList><timeSpan><startTime>${date}T00:00:00Z</startTime><endTime>${date}T23:59:59Z</endTime></timeSpan></timeSpanList><maxResults>100</maxResults><searchResultPostion>${pos}</searchResultPostion><metadataList><metadataDescriptor>//recordType.meta.std-cgi.com</metadataDescriptor></metadataList></CMSearchDescription>`;
+    const r = await isapi(c, 'POST', '/ISAPI/ContentMgmt/search', xml);
+    if (r.status !== 200) return { error: r.status === 401 || r.status === 403 ? "The camera didn't allow playback for the portal's login." : r.status === 0 ? "Can't reach the camera." : 'The camera could not search its recordings (' + errText(r) + ').' };
+    const items = r.body.match(/<searchMatchItem>[\s\S]*?<\/searchMatchItem>/g) || [];
+    for (const it of items) { const a = xmlVal(it, 'startTime'), b = xmlVal(it, 'endTime'); if (a && b) spans.push([a.slice(11, 19), b.slice(11, 19), a.slice(0, 10), b.slice(0, 10)]); }
+    pos += items.length;
+    if (!items.length || xmlVal(r.body, 'responseStatusStrg') !== 'MORE') break;
+  }
+  return { spans: spans.map(([a, b, da, db]) => ({ from: da < date ? '00:00:00' : a, to: db > date ? '23:59:59' : b })) };
+}
+function pbUrl(c, start, end) {
+  const auth = c.camUser ? encodeURIComponent(c.camUser) + ':' + encodeURIComponent(c.camPass || '') + '@' : '';
+  return `rtsp://${auth}${c.host}:${c.rtspPort}/Streaming/tracks/101/?starttime=${start}${end ? '&endtime=' + end : ''}`;
+}
+const pbName = (c, u, kind) => `${c.id}_${kind}_${crypto.createHash('sha1').update(u.id).digest('hex').slice(0, 8)}`;
+
 // ---------------------------------------------------------------- API
 async function api(req, res, u, url) {
   const p = url.pathname;
@@ -759,6 +783,36 @@ async function api(req, res, u, url) {
     else return send(res, 400, { error: 'Unknown action.' });
     if (r.status === 200) return send(res, 200, { ok: true });
     return send(res, 502, { error: r.status === 401 ? 'The camera rejected the portal login.' : r.status === 0 ? "Can't reach the camera." : 'The camera refused that command.' });
+  }
+
+  if (p === '/api/playback/search' && m === 'POST') {
+    const b = await readJson(req);
+    const c = camsFor(u).find(x => x.id === b.cam);
+    if (!c) return send(res, 404, { error: 'Camera not found.' });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(b.date))) return send(res, 400, { error: 'Pick a date.' });
+    const r = await recSearch(c, b.date);
+    return r.error ? send(res, 502, r) : send(res, 200, r);
+  }
+  // Download a recorded clip as MP4. The camera plays it back in real time, so a 5 minute clip takes about 5 minutes.
+  if (p === '/api/playback/clip' && m === 'GET') {
+    const c = camsFor(u).find(x => x.id === url.searchParams.get('cam'));
+    const start = url.searchParams.get('start') || '';
+    const mins = Math.max(1, Math.min(10, Number(url.searchParams.get('min')) || 2));
+    if (!c || !PB_RE.test(start)) return send(res, 400, { error: 'Bad clip request.' });
+    const endD = new Date(new Date(compactToIso(start)).getTime() + mins * 60000);
+    const end = isoToCompact(endD.toISOString());
+    const name = pbName(c, u, 'clip');
+    await g2r('PUT', '/api/streams?name=' + encodeURIComponent(name) + '&src=' + encodeURIComponent(pbUrl(c, start, end)));
+    const file = `${c.name}-${start}`.replace(/[^\w.-]+/g, '_') + '.mp4';
+    const up = http.request({ host: G2R.host, port: G2R.port, path: `/api/stream.mp4?src=${encodeURIComponent(name)}&duration=${mins * 60}`, method: 'GET' }, r2 => {
+      res.writeHead(r2.statusCode === 200 ? 200 : 502, { 'Content-Type': 'video/mp4', 'Content-Disposition': `attachment; filename="${file}"`, 'Cache-Control': 'no-store' });
+      r2.pipe(res);
+      r2.on('end', () => g2r('DELETE', '/api/streams?src=' + encodeURIComponent(name)));
+    });
+    up.on('error', () => { if (!res.headersSent) send(res, 502, { error: 'Clip failed.' }); else res.end(); });
+    req.on('close', () => { up.destroy(); g2r('DELETE', '/api/streams?src=' + encodeURIComponent(name)); });
+    up.end();
+    return;
   }
 
   // ------------- admin only
@@ -934,12 +988,18 @@ const server = http.createServer((req, res) => {
 
 // Live video: the browser opens a WebSocket to /api/ws?cam=ID. We check the login and the
 // camera permission here, then hand the connection to go2rtc on localhost.
-server.on('upgrade', (req, socket, head) => {
+server.on('upgrade', async (req, socket, head) => {
   const url = new URL(req.url, 'http://local');
   const u = currentUser(req);
   const cam = u && url.pathname === '/api/ws' ? camsFor(u).find(c => c.id === url.searchParams.get('cam')) : null;
   if (!cam) { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
-  const src = url.searchParams.get('q') === 'hd' && cam.hdChannel ? cam.id + '_hd' : cam.id;
+  let src = url.searchParams.get('q') === 'hd' && cam.hdChannel ? cam.id + '_hd' : cam.id;
+  const pb = url.searchParams.get('pb');
+  if (pb) {
+    if (!PB_RE.test(pb)) { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); return; }
+    src = pbName(cam, u, 'pb');
+    await g2r('PUT', '/api/streams?name=' + encodeURIComponent(src) + '&src=' + encodeURIComponent(pbUrl(cam, pb)));
+  }
   const up = net.connect(G2R.port, G2R.host, () => {
     const skip = new Set(['cookie', 'origin', 'host']);
     let raw = `GET /api/ws?src=${encodeURIComponent(src)} HTTP/1.1\r\nHost: ${G2R.host}:${G2R.port}\r\n`;

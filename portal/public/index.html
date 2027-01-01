@@ -18,6 +18,15 @@
 .ticker.big span{font:900 clamp(26px,6vw,72px)/1.1 Saira,Inter,Arial,sans-serif;letter-spacing:.04em;color:#ECF20C;text-transform:uppercase;text-shadow:0 0 6px #000,3px 3px 0 #121C3F,-2px -2px 0 #121C3F;animation-duration:16s}
 #viewer:has(.ticker.label:not([hidden])) .wm{bottom:calc(4% + 34px)}
 .wm{position:absolute;right:2.5%;bottom:4%;z-index:4;width:clamp(70px,14%,150px);opacity:.55;pointer-events:none;filter:drop-shadow(0 1px 3px rgba(0,0,0,.8))}
+#pbPanel .pb-f{display:grid;gap:4px;font:700 11px var(--f-body,Inter);letter-spacing:.1em;text-transform:uppercase;color:var(--p-dim,#9aa3bd)}
+#pbPanel input,#pbPanel select{font:500 14px Inter,Arial,sans-serif;padding:8px;border-radius:5px;border:1px solid var(--p-line,#2a3560);background:#0b1230;color:#fff;color-scheme:dark}
+.pb-bar{position:relative;height:34px;background:#0b1230;border:1px solid var(--p-line,#2a3560);border-radius:5px;cursor:pointer;overflow:hidden}
+.pb-bar .seg{position:absolute;top:0;bottom:12px;background:#ECF20C;opacity:.85}
+.pb-bar .cur{position:absolute;top:0;bottom:0;width:2px;background:#fff}
+.pb-ticks{position:absolute;left:0;right:0;bottom:0;display:flex;justify-content:space-between;font:600 9px Inter,Arial,sans-serif;color:var(--p-dim,#9aa3bd);padding:0 2px;pointer-events:none}
+.pb-note{font-size:12px;color:var(--p-dim,#9aa3bd);line-height:1.4}
+.pb-dl{display:flex;gap:8px}.pb-dl select{flex:1}
+.mode button[data-m="pb"][aria-pressed="true"]{background:#ECF20C;color:#121C3F}
 @keyframes tick{from{transform:translateX(0)}to{transform:translateX(-100%)}}
 @media (prefers-reduced-motion:reduce){.ticker span{animation-duration:60s}}
 </style>
@@ -42,6 +51,10 @@
       <div class="stage-head">
         <div><p id="camSite">&nbsp;</p><h1 id="camName">Loading…</h1></div>
         <div class="head-right">
+          <div class="quality mode" id="mode" role="group" aria-label="Live or recorded">
+            <button type="button" data-m="live" aria-pressed="true">Live</button>
+            <button type="button" data-m="pb" aria-pressed="false">Playback</button>
+          </div>
           <div class="quality" id="quality" role="group" aria-label="Video quality" hidden>
             <button type="button" data-q="sd" aria-pressed="true">Standard</button>
             <button type="button" data-q="hd" aria-pressed="false">HD</button>
@@ -57,6 +70,19 @@
           <div class="overlay" id="ov"><div><div class="spinner"></div><strong>Connecting</strong>Starting the live feed…</div></div>
         </div>
         <div class="rail">
+          <div class="ctl" id="pbPanel" hidden>
+            <h2>PLAYBACK</h2>
+            <label class="pb-f">Day<input type="date" id="pbDate"></label>
+            <div class="pb-bar" id="pbBar" title="Click a time to play from there"><div class="pb-ticks"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div></div>
+            <p class="pb-note" id="pbInfo">Pick a day to see what was recorded.</p>
+            <label class="pb-f">Start at<input type="time" id="pbTime" step="1" value="00:00:00"></label>
+            <button class="btn btn-lime rail-btn" type="button" id="pbPlay">Play from this time</button>
+            <div class="pb-dl">
+              <select id="pbLen" aria-label="Clip length"><option value="1">1 min</option><option value="2" selected>2 min</option><option value="5">5 min</option><option value="10">10 min</option></select>
+              <button class="btn btn-line btn-sm" type="button" id="pbDl">Download clip</button>
+            </div>
+            <p class="pb-note">Recordings come from the camera's memory card, so playback uses the tower's data. A clip takes about as long to download as it is long.</p>
+          </div>
           <div class="ctl" id="ptz" hidden>
             <h2>MOVE &amp; ZOOM</h2>
             <div class="dpad">
@@ -146,17 +172,17 @@ function stopPlayer() {
 }
 function startPlayer() {
   stopPlayer();
-  overlay('<div class="spinner"></div><strong>Connecting</strong>Starting the live feed…');
+  overlay('<div class="spinner"></div><strong>Connecting</strong>' + (mode === 'pb' ? 'Loading the recording…' : 'Starting the live feed…'));
   setLive('idle', 'Connecting');
   const v = document.createElement('video-stream');
   v.mode = 'mse';
   $('viewer').prepend(v);
-  v.src = new URL('/api/ws?cam=' + encodeURIComponent(cur.id) + (quality === 'hd' ? '&q=hd' : ''), location.href);
+  v.src = new URL('/api/ws?cam=' + encodeURIComponent(cur.id) + (mode === 'pb' ? '&pb=' + pbStart : (quality === 'hd' ? '&q=hd' : '')), location.href);
   player = v;
   const vid = v.video;
   if (vid) {
     vid.controls = false; vid.muted = true;
-    vid.addEventListener('playing', () => { if (player === v) { $('ov').hidden = true; setLive('', 'Live'); clearTimeout(playTimer); } });
+    vid.addEventListener('playing', () => { if (player === v) { $('ov').hidden = true; setLive(mode === 'pb' ? 'idle' : '', mode === 'pb' ? 'Recorded ' + pbLabel() : 'Live'); clearTimeout(playTimer); } });
   }
   playTimer = setTimeout(() => {
     if (player !== v) return;
@@ -172,7 +198,8 @@ function select(c) {
   $('camName').textContent = c.name;
   $('camSite').textContent = c.site;
   $('ptz').hidden = !c.ptz;
-  $('quality').hidden = !c.hd;
+  $('quality').hidden = !c.hd || mode === 'pb';
+  if (mode === 'pb') loadDay();
   setQuality('sd', false);
   $('ptzMsg').textContent = '';
   const tk = c.ticker;
@@ -180,7 +207,8 @@ function select(c) {
   if (tk) { $('ticker').className = 'ticker ' + (tk.style === 'big' ? 'big' : 'label'); $('tickerText').textContent = (tk.text + '\u2003\u2003\u2003').repeat(tk.style === 'big' ? 2 : 3); }
   renderList();
   lastActive = Date.now();
-  startPlayer();
+  if (mode === 'pb') { pbStart = ''; stopPlayer(); overlay('<strong>Playback</strong>Pick a day and a time on the right, then press Play.'); setLive('idle', 'Playback'); }
+  else startPlayer();
 }
 
 // Pause after 10 minutes without interaction, to protect the tower's cell data.
@@ -213,6 +241,57 @@ function tickHd() {
 }
 setInterval(tickHd, 1000);
 document.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => { if (b.dataset.q !== quality) setQuality(b.dataset.q); }));
+
+// ---------- playback from the camera's memory card
+let mode = 'live', pbStart = '', pbSpans = [];
+const pad2 = n => String(n).padStart(2, '0');
+function todayStr() { const d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+function pbLabel() { return pbStart ? pbStart.slice(4, 6) + '/' + pbStart.slice(6, 8) + ' ' + pbStart.slice(9, 11) + ':' + pbStart.slice(11, 13) : ''; }
+function compact(date, time) { const t = (time || '00:00:00').split(':'); return date.replace(/-/g, '') + 'T' + pad2(t[0] || 0) + pad2(t[1] || 0) + pad2(t[2] || 0) + 'Z'; }
+const secs = t => { const [h, m, s2] = t.split(':').map(Number); return h * 3600 + m * 60 + (s2 || 0); };
+function drawBar() {
+  const bar = $('pbBar'); bar.querySelectorAll('.seg,.cur').forEach(e => e.remove());
+  for (const sp of pbSpans) { const d = document.createElement('div'); d.className = 'seg'; d.style.left = (secs(sp.from) / 864) + '%'; d.style.width = Math.max(0.3, (secs(sp.to) - secs(sp.from)) / 864) + '%'; bar.appendChild(d); }
+  const c = document.createElement('div'); c.className = 'cur'; c.style.left = (secs($('pbTime').value || '00:00:00') / 864) + '%'; bar.appendChild(c);
+}
+async function loadDay() {
+  if (!cur) return;
+  if (!$('pbDate').value) $('pbDate').value = todayStr();
+  pbSpans = []; drawBar(); $('pbInfo').textContent = 'Checking the recordings…';
+  try {
+    const r = await fetch('/api/playback/search', { method: 'POST', headers: H, body: JSON.stringify({ cam: cur.id, date: $('pbDate').value }) });
+    const j = await r.json();
+    if (!r.ok) { $('pbInfo').textContent = j.error || 'Could not check recordings.'; return; }
+    pbSpans = j.spans || [];
+    $('pbInfo').textContent = pbSpans.length ? 'Yellow = recorded. First ' + pbSpans[0].from.slice(0, 5) + ', last ' + pbSpans[pbSpans.length - 1].to.slice(0, 5) + '.' : 'No recordings on this day.';
+    if (pbSpans.length && secs($('pbTime').value || '00:00:00') < secs(pbSpans[0].from)) $('pbTime').value = pbSpans[0].from;
+    drawBar();
+  } catch { $('pbInfo').textContent = "Can't reach the server."; }
+}
+function setMode(m) {
+  mode = m;
+  document.querySelectorAll('#mode button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.m === m)));
+  $('pbPanel').hidden = m !== 'pb';
+  $('quality').hidden = m === 'pb' || !(cur && cur.hd);
+  lastActive = Date.now();
+  if (m === 'pb') { stopPlayer(); overlay('<strong>Playback</strong>Pick a day and a time on the right, then press Play.'); setLive('idle', 'Playback'); loadDay(); }
+  else startPlayer();
+}
+document.querySelectorAll('#mode button').forEach(b => b.addEventListener('click', () => setMode(b.dataset.m)));
+$('pbDate').addEventListener('change', loadDay);
+$('pbTime').addEventListener('input', drawBar);
+$('pbBar').addEventListener('click', e => {
+  const r = $('pbBar').getBoundingClientRect(); const t = Math.round(Math.max(0, Math.min(86399, (e.clientX - r.left) / r.width * 86400)));
+  $('pbTime').value = pad2(Math.floor(t / 3600)) + ':' + pad2(Math.floor(t / 60) % 60) + ':' + pad2(t % 60); drawBar();
+  pbStart = compact($('pbDate').value, $('pbTime').value); startPlayer();
+});
+$('pbPlay').addEventListener('click', () => { if (!$('pbDate').value) return; pbStart = compact($('pbDate').value, $('pbTime').value); lastActive = Date.now(); startPlayer(); });
+$('pbDl').addEventListener('click', () => {
+  if (!cur || !$('pbDate').value) return;
+  const st = compact($('pbDate').value, $('pbTime').value);
+  location.href = '/api/playback/clip?cam=' + encodeURIComponent(cur.id) + '&start=' + st + '&min=' + $('pbLen').value;
+  $('pbInfo').textContent = 'Your clip is downloading. It takes about ' + $('pbLen').value + ' min.';
+});
 
 // ---------- PTZ
 let moveTimer = 0, moveDir = null, activeBtn = null, moveStart = 0, stopLater = 0;
