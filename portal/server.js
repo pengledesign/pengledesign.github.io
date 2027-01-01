@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const https = require('https');
+const { spawn } = require('child_process');
 
 const PORT = Number(process.env.COT_PORT || 3000);
 const DATA_DIR = process.env.COT_DATA || '/var/lib/cop-on-top';
@@ -84,6 +85,7 @@ function readJson(req) {
 const publicUser = u => ({ id: u.id, name: u.name, username: u.username, role: u.role, cameras: u.cameras || [] });
 // Scrolling text over the video, set per camera by an admin. style: 'label' (small strip) or 'big' (demo watermark).
 const tickerOut = c => c.ticker && c.ticker.on && c.ticker.text ? { text: c.ticker.text, style: c.ticker.style } : null;
+const aiReady = () => !!AI.key;
 const publicCam = c => ({ id: c.id, name: c.name, site: c.site, ptz: !!c.ptz, hd: !!c.hdChannel, ticker: tickerOut(c) });
 const adminCam = c => ({ id: c.id, name: c.name, site: c.site, host: c.host, webPort: c.webPort, rtspPort: c.rtspPort, channel: c.channel, hdChannel: c.hdChannel || null, ptz: !!c.ptz, camUser: c.camUser, hasPass: !!c.camPass, ticker: c.ticker || { on: false, text: '', style: 'label' } });
 function camsFor(u) {
@@ -711,6 +713,75 @@ function pbUrl(c, start, end) {
 }
 const pbName = (c, u, kind) => `${c.id}_${kind}_${crypto.createHash('sha1').update(u.id).digest('hex').slice(0, 8)}`;
 
+// ---------------------------------------------------------------- AI search ("guy in a red shirt around 11pm")
+// Grabs still frames from the camera's recordings over a time window, then asks Claude which
+// frames match. Costs a few cents per search. Needs ANTHROPIC_API_KEY (set-ai.sh).
+const AI = { key: process.env.ANTHROPIC_API_KEY || '', model: process.env.COT_AI_MODEL || 'claude-haiku-5-5' };
+const aiJobs = new Map();
+function grabFrame(url) {
+  return new Promise(resolve => {
+    const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-rtsp_transport', 'tcp', '-i', url, '-frames:v', '1', '-vf', 'scale=512:-2', '-q:v', '7', '-f', 'image2', '-vcodec', 'mjpeg', 'pipe:1']);
+    const chunks = []; let done = false;
+    const fin = v => { if (done) return; done = true; clearTimeout(tm); try { ff.kill('SIGKILL'); } catch {} resolve(v); };
+    const tm = setTimeout(() => fin(null), 20000);
+    ff.stdout.on('data', d => chunks.push(d));
+    ff.on('error', () => fin(null));
+    ff.on('close', () => fin(chunks.length ? Buffer.concat(chunks) : null));
+  });
+}
+function claude(content) {
+  return new Promise(resolve => {
+    const body = JSON.stringify({ model: AI.model, max_tokens: 1500, messages: [{ role: 'user', content }] });
+    const r = https.request({ host: 'api.anthropic.com', path: '/v1/messages', method: 'POST', family: 4, timeout: 90000,
+      headers: { 'content-type': 'application/json', 'x-api-key': AI.key, 'anthropic-version': '2023-06-01', 'content-length': Buffer.byteLength(body) } }, res => {
+      let d = ''; res.on('data', x => d += x);
+      res.on('end', () => { try { const j = JSON.parse(d); if (res.statusCode !== 200) return resolve({ error: (j.error && j.error.message) || 'AI error ' + res.statusCode }); resolve({ text: (j.content || []).map(x => x.text || '').join('') }); } catch { resolve({ error: 'AI gave a bad reply' }); } });
+    });
+    r.on('timeout', () => r.destroy(new Error('timeout')));
+    r.on('error', e => resolve({ error: e.message }));
+    r.end(body);
+  });
+}
+async function runAiJob(job, c) {
+  try {
+    job.phase = 'Checking recordings';
+    const day = await recSearch(c, job.date);
+    if (day.error) throw new Error(day.error);
+    const sec = t => { const [h, m, x] = t.split(':').map(Number); return h * 3600 + m * 60 + (x || 0); };
+    const a = sec(job.from), b = sec(job.to);
+    const spans = day.spans.map(s => [Math.max(a, sec(s.from)), Math.min(b, sec(s.to))]).filter(([x, y]) => y > x);
+    const total = spans.reduce((n, [x, y]) => n + (y - x), 0);
+    if (!total) throw new Error('Nothing was recorded in that time window.');
+    const step = Math.max(15, Math.ceil(total / 160));
+    const times = [];
+    for (const [x, y] of spans) for (let t = x; t < y; t += step) times.push(t);
+    const hhmmss = t => [Math.floor(t / 3600), Math.floor(t / 60) % 60, t % 60].map(n => String(n).padStart(2, '0')).join(':');
+    job.total = times.length; job.step = step; job.phase = 'Grabbing frames';
+    const frames = [];
+    let i = 0;
+    const worker = async () => { while (i < times.length && !job.cancel) { const t = times[i++]; const img = await grabFrame(pbUrl(c, job.date.replace(/-/g, '') + 'T' + hhmmss(t).replace(/:/g, '') + 'Z')); job.done++; if (img && img.length > 2000) frames.push({ t: hhmmss(t), img }); } };
+    await Promise.all([worker(), worker()]);
+    if (job.cancel) throw new Error('Cancelled.');
+    if (!frames.length) throw new Error("Couldn't get any pictures from the recordings.");
+    frames.sort((x, y) => x.t < y.t ? -1 : 1);
+    job.phase = 'AI is looking'; job.aiDone = 0; job.aiTotal = Math.ceil(frames.length / 12);
+    const hits = [];
+    for (let k = 0; k < frames.length; k += 12) {
+      const batch = frames.slice(k, k + 12);
+      const content = [{ type: 'text', text: `These are ${batch.length} still frames from a security camera. The person searching wants: "${job.query}". For each image, give a match score from 0 (no match) to 10 (clear match) and a few words on what you see that matches. Night footage may be black and white; judge colors only if visible. Reply with JSON only, like [{"i":1,"score":7,"why":"man in red shirt by gate"}].` }];
+      batch.forEach((f, n) => { content.push({ type: 'text', text: 'Image ' + (n + 1) + ' (' + f.t + ')' }); content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: f.img.toString('base64') } }); });
+      const r = await claude(content);
+      if (r.error) throw new Error('AI: ' + r.error);
+      let arr = []; try { arr = JSON.parse((r.text.match(/\[[\s\S]*\]/) || ['[]'])[0]); } catch {}
+      for (const o of arr) { const f = batch[(Number(o.i) || 0) - 1]; if (f && Number(o.score) >= 4) hits.push({ t: f.t, score: Number(o.score), why: String(o.why || '').slice(0, 120), img: 'data:image/jpeg;base64,' + f.img.toString('base64') }); }
+      job.aiDone++;
+    }
+    hits.sort((x, y) => y.score - x.score || (x.t < y.t ? -1 : 1));
+    job.results = hits.slice(0, 24); job.frames = frames.length; job.status = 'done'; job.phase = 'Done';
+  } catch (e) { job.status = 'error'; job.error = e.message; }
+  setTimeout(() => aiJobs.delete(job.id), 30 * 60 * 1000);
+}
+
 // ---------------------------------------------------------------- API
 async function api(req, res, u, url) {
   const p = url.pathname;
@@ -759,7 +830,7 @@ async function api(req, res, u, url) {
   if (!u) return send(res, 401, { error: 'Please log in.' });
 
   if (p === '/api/me' && m === 'GET') return send(res, 200, publicUser(u));
-  if (p === '/api/cameras' && m === 'GET') return send(res, 200, camsFor(u).map(publicCam));
+  if (p === '/api/cameras' && m === 'GET') return send(res, 200, camsFor(u).map(c => Object.assign(publicCam(c), { ai: u.role === 'admin' && aiReady() })));
 
   if (p === '/api/password' && m === 'POST') {
     const b = await readJson(req);
@@ -793,6 +864,27 @@ async function api(req, res, u, url) {
     return send(res, 502, { error: r.status === 401 ? 'The camera rejected the portal login.' : r.status === 0 ? "Can't reach the camera." : 'The camera refused that command.' });
   }
 
+  if (p === '/api/ai/search' && m === 'POST') {
+    if (u.role !== 'admin') return send(res, 403, { error: 'Admins only for now.' });
+    if (!AI.key) return send(res, 400, { error: 'AI search is not connected yet. Run the set-ai command on the server.' });
+    const b = await readJson(req);
+    const c = camsFor(u).find(x => x.id === b.cam);
+    const tm = /^\d{2}:\d{2}(:\d{2})?$/;
+    if (!c || !/^\d{4}-\d{2}-\d{2}$/.test(String(b.date)) || !tm.test(String(b.from)) || !tm.test(String(b.to))) return send(res, 400, { error: 'Pick a camera, day and time window.' });
+    const query = clean(b.query, 200);
+    if (query.length < 3) return send(res, 400, { error: 'Describe what to look for.' });
+    for (const j of aiJobs.values()) if (j.user === u.id && j.status === 'running') j.cancel = true;
+    const job = { id: newId('ai_'), user: u.id, cam: c.id, date: b.date, from: b.from.length === 5 ? b.from + ':00' : b.from, to: b.to.length === 5 ? b.to + ':00' : b.to, query, status: 'running', phase: 'Starting', done: 0, total: 0 };
+    aiJobs.set(job.id, job); runAiJob(job, c);
+    return send(res, 200, { id: job.id });
+  }
+  if (p === '/api/ai/job' && m === 'GET') {
+    const j = aiJobs.get(url.searchParams.get('id'));
+    if (!j || j.user !== u.id) return send(res, 404, { error: 'Search not found.' });
+    if (url.searchParams.get('cancel')) j.cancel = true;
+    const { user, cancel, ...out } = j;
+    return send(res, 200, out);
+  }
   if (p === '/api/playback/search' && m === 'POST') {
     const b = await readJson(req);
     const c = camsFor(u).find(x => x.id === b.cam);

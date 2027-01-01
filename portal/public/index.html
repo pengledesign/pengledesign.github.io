@@ -27,6 +27,15 @@
 .pb-note{font-size:12px;color:var(--p-dim,#9aa3bd);line-height:1.4}
 .pb-dl{display:flex;gap:8px}.pb-dl select{flex:1}
 .mode button[data-m="pb"][aria-pressed="true"]{background:#ECF20C;color:#121C3F}
+#pbPanel .ai-box{display:grid;gap:8px;border-top:1px solid var(--p-line,#2a3560);padding-top:10px}
+#pbPanel .ai-box h2{font:800 11px Inter,Arial,sans-serif;letter-spacing:.16em;color:var(--p-dim,#9aa3bd)}
+.ai-win{display:grid;grid-template-columns:1fr 1fr;gap:8px}.ai-win label{display:grid;gap:4px;font:700 11px Inter,Arial,sans-serif;letter-spacing:.1em;text-transform:uppercase;color:var(--p-dim,#9aa3bd)}
+.ai-res{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-top:12px}
+.ai-res .hit{background:#0b1230;border:1px solid var(--p-line,#2a3560);border-radius:6px;overflow:hidden;cursor:pointer;text-align:left;color:#fff;padding:0;font:inherit}
+.ai-res .hit:hover{border-color:#ECF20C}
+.ai-res img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}
+.ai-res .cap{padding:6px 8px;font-size:12px;line-height:1.35}.ai-res .cap b{color:#ECF20C}
+.ai-res .head{grid-column:1/-1;font-size:13px;color:var(--p-dim,#9aa3bd)}
 @keyframes tick{from{transform:translateX(0)}to{transform:translateX(-100%)}}
 @media (prefers-reduced-motion:reduce){.ticker span{animation-duration:60s}}
 </style>
@@ -81,6 +90,13 @@
               <select id="pbLen" aria-label="Clip length"><option value="1">1 min</option><option value="2" selected>2 min</option><option value="5">5 min</option><option value="10">10 min</option></select>
               <button class="btn btn-line btn-sm" type="button" id="pbDl">Download clip</button>
             </div>
+            <div class="ai-box" id="aiBox" hidden>
+              <h2>AI SEARCH</h2>
+              <input id="aiQ" maxlength="200" placeholder="Guy in a red shirt">
+              <div class="ai-win"><label>From<input type="time" id="aiFrom" value="22:30"></label><label>To<input type="time" id="aiTo" value="23:30"></label></div>
+              <button class="btn btn-lime rail-btn" type="button" id="aiGo">Search this day</button>
+              <p class="pb-note" id="aiMsg">Looks through the recordings in that window and shows the best matches. A few cents per search. Keep windows to an hour or two.</p>
+            </div>
             <p class="pb-note">Recordings come from the camera's memory card, so playback uses the tower's data. A clip takes about as long to download as it is long.</p>
           </div>
           <div class="ctl" id="ptz" hidden>
@@ -110,6 +126,7 @@
           </div>
           <button class="btn btn-line rail-btn" type="button" id="fs">Full screen</button>
         </div>
+        <div class="ai-res" id="aiRes" hidden></div>
       </div>
     </section>
   </div>
@@ -207,6 +224,7 @@ function select(c) {
   if (tk) { $('ticker').className = 'ticker ' + (tk.style === 'big' ? 'big' : 'label'); $('tickerText').textContent = (tk.text + '\u2003\u2003\u2003').repeat(tk.style === 'big' ? 2 : 3); }
   renderList();
   lastActive = Date.now();
+  showAiBox(); $('aiRes').hidden = true;
   if (mode === 'pb') { pbStart = ''; stopPlayer(); overlay('<strong>Playback</strong>Pick a day and a time on the right, then press Play.'); setLive('idle', 'Playback'); }
   else startPlayer();
 }
@@ -274,6 +292,7 @@ function setMode(m) {
   $('pbPanel').hidden = m !== 'pb';
   $('quality').hidden = m === 'pb' || !(cur && cur.hd);
   lastActive = Date.now();
+  showAiBox(); if (m !== 'pb') $('aiRes').hidden = true;
   if (m === 'pb') { stopPlayer(); overlay('<strong>Playback</strong>Pick a day and a time on the right, then press Play.'); setLive('idle', 'Playback'); loadDay(); }
   else startPlayer();
 }
@@ -285,6 +304,41 @@ $('pbBar').addEventListener('click', e => {
   $('pbTime').value = pad2(Math.floor(t / 3600)) + ':' + pad2(Math.floor(t / 60) % 60) + ':' + pad2(t % 60); drawBar();
   pbStart = compact($('pbDate').value, $('pbTime').value); startPlayer();
 });
+// ---------- AI search
+let aiTimer = 0, aiId = '';
+function showAiBox() { $('aiBox').hidden = !(cur && cur.ai); }
+async function aiPoll() {
+  clearTimeout(aiTimer);
+  let j; try { const r = await fetch('/api/ai/job?id=' + aiId); j = await r.json(); if (!r.ok) throw new Error(j.error); } catch (e) { $('aiMsg').textContent = e.message || 'Search failed.'; $('aiGo').disabled = false; return; }
+  if (j.status === 'running') {
+    $('aiMsg').textContent = j.phase + (j.phase === 'Grabbing frames' && j.total ? ' ' + j.done + ' of ' + j.total + '…' : j.phase === 'AI is looking' ? ' (' + (j.aiDone || 0) + ' of ' + (j.aiTotal || 1) + ')…' : '…');
+    aiTimer = setTimeout(aiPoll, 1500); return;
+  }
+  $('aiGo').disabled = false;
+  if (j.status === 'error') { $('aiMsg').textContent = j.error; return; }
+  const res = $('aiRes'); res.innerHTML = ''; res.hidden = false;
+  const head = document.createElement('p'); head.className = 'head';
+  head.textContent = j.results.length ? 'Best matches for "' + j.query + '" (checked ' + j.frames + ' moments, every ' + j.step + ' sec). Click one to watch.' : 'No good matches for "' + j.query + '" in ' + j.frames + ' moments checked. Try a wider window or different words.';
+  res.appendChild(head);
+  for (const h of j.results) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'hit';
+    b.innerHTML = '<img alt=""><div class="cap"><b></b> <span></span></div>';
+    b.querySelector('img').src = h.img; b.querySelector('b').textContent = h.t.slice(0, 5); b.querySelector('span').textContent = h.why;
+    b.onclick = () => { const [hh, mm, ss] = h.t.split(':').map(Number); const t = Math.max(0, hh * 3600 + mm * 60 + ss - 10); $('pbTime').value = [Math.floor(t / 3600), Math.floor(t / 60) % 60, t % 60].map(pad2).join(':'); drawBar(); pbStart = compact($('pbDate').value, $('pbTime').value); lastActive = Date.now(); startPlayer(); scrollTo({ top: 0, behavior: 'smooth' }); };
+    res.appendChild(b);
+  }
+  $('aiMsg').textContent = 'Done.';
+}
+$('aiGo').addEventListener('click', async () => {
+  if (!cur || !$('pbDate').value) return;
+  $('aiGo').disabled = true; $('aiMsg').textContent = 'Starting…'; $('aiRes').hidden = true;
+  try {
+    const r = await fetch('/api/ai/search', { method: 'POST', headers: H, body: JSON.stringify({ cam: cur.id, date: $('pbDate').value, from: $('aiFrom').value, to: $('aiTo').value, query: $('aiQ').value }) });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error);
+    aiId = j.id; aiPoll();
+  } catch (e) { $('aiMsg').textContent = e.message || 'Search failed.'; $('aiGo').disabled = false; }
+});
+
 $('pbPlay').addEventListener('click', () => { if (!$('pbDate').value) return; pbStart = compact($('pbDate').value, $('pbTime').value); lastActive = Date.now(); startPlayer(); });
 $('pbDl').addEventListener('click', () => {
   if (!cur || !$('pbDate').value) return;
