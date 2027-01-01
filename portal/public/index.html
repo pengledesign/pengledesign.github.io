@@ -11,8 +11,9 @@
 <script type="module" src="/portal/vendor/video-stream.js"></script>
 <style>
 .nye{position:absolute;left:0;right:0;top:10%;z-index:5;pointer-events:none;overflow:hidden;white-space:nowrap}
-.nye span{display:inline-block;padding-left:100%;animation:nye 14s linear infinite;font:900 clamp(18px,3.4vw,38px)/1.1 Saira,Inter,Arial,sans-serif;letter-spacing:.04em;color:#ECF20C;
+.nye span{display:inline-block;padding-left:100%;animation:nye 20s linear infinite;font:900 clamp(18px,3.4vw,38px)/1.1 Saira,Inter,Arial,sans-serif;letter-spacing:.04em;color:#ECF20C;
   text-shadow:0 0 6px #000,2px 2px 0 #121C3F,-2px -2px 0 #121C3F,0 0 18px rgba(236,242,12,.7)}
+.nye-logo{height:1.15em;vertical-align:-.22em;margin:0 .35em;filter:drop-shadow(0 0 4px #000) drop-shadow(0 0 10px rgba(236,242,12,.55))}
 @keyframes nye{from{transform:translateX(0)}to{transform:translateX(-100%)}}
 @media (prefers-reduced-motion:reduce){.nye span{animation-duration:40s}}
 </style>
@@ -47,7 +48,7 @@
       <p class="hd-note" id="hdNote" hidden>HD uses about 3 times the data. It switches back to Standard in <span id="hdLeft">5:00</span>.</p>
       <div class="stage-body">
         <div class="viewer" id="viewer">
-          <div class="nye" id="nye" hidden><span>🎆 HAPPY NEW YEAR, KEN! 🎉 &nbsp; 2027: THE YEAR OF THE TOWER &nbsp; 🗼 &nbsp; COP ON TOP IS WATCHING… RESPONSIBLY &nbsp; 👀 &nbsp; NO ONE PARTIES HARDER THAN A SOLAR CAMERA &nbsp; ☀️📹 &nbsp; WE DON'T CARE ABOUT BEING THE BIGGEST, WE CARE ABOUT BEING THE BEST &nbsp; 🥳</span></div>
+          <div class="nye" id="nye" hidden><span><img class="nye-logo" src="/img/logo-h-rev.png" alt=""> 🎆 HAPPY NEW YEAR, KEN! 🎉 &nbsp; 2027: THE YEAR OF THE TOWER &nbsp; 🗼 &nbsp; <img class="nye-logo" src="/img/logo-h-rev.png" alt=""> &nbsp; COP ON TOP IS WATCHING… RESPONSIBLY &nbsp; 👀 &nbsp; NO ONE PARTIES HARDER THAN A SOLAR CAMERA &nbsp; ☀️📹 &nbsp; WE DON'T CARE ABOUT BEING THE BIGGEST, WE CARE ABOUT BEING THE BEST &nbsp; 🥳 &nbsp; <img class="nye-logo" src="/img/logo-h-rev.png" alt=""></span></div>
           <div class="overlay" id="ov"><div><div class="spinner"></div><strong>Connecting</strong>Starting the live feed…</div></div>
         </div>
         <div class="rail">
