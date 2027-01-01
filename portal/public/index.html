@@ -17,6 +17,7 @@
 .ticker.big{top:50%;transform:translateY(-50%) rotate(-8deg);left:-10%;right:-10%;opacity:.6}
 .ticker.big span{font:900 clamp(26px,6vw,72px)/1.1 Saira,Inter,Arial,sans-serif;letter-spacing:.04em;color:#ECF20C;text-transform:uppercase;text-shadow:0 0 6px #000,3px 3px 0 #121C3F,-2px -2px 0 #121C3F;animation-duration:16s}
 #viewer:has(.ticker.label:not([hidden])) .wm{bottom:calc(4% + 34px)}
+.wm{position:absolute;right:2.5%;bottom:4%;z-index:4;width:clamp(70px,14%,150px);opacity:.55;pointer-events:none;filter:drop-shadow(0 1px 3px rgba(0,0,0,.8))}
 @keyframes tick{from{transform:translateX(0)}to{transform:translateX(-100%)}}
 @media (prefers-reduced-motion:reduce){.ticker span{animation-duration:60s}}
 </style>
