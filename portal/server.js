@@ -501,6 +501,23 @@ async function setupOsd(c) {
   return { label: 'Name on video', ok: okXml(r), detail: okXml(r) ? '"COP ON TOP" burned into the picture' : errText(r) + ' (not critical)' };
 }
 
+// The portal's own camera login ("webportal") is a manager, not the admin: live view, camera
+// controls, playback, settings (clock, name on video) and restart. It can't change users or
+// passwords, so the camera's real admin password never needs to be stored.
+const PORTAL_PERMS = ['preview', 'ptzControl', 'playBack', 'parameterConfig', 'restartOrShutdown', 'logOrStateCheck'];
+async function setPortalPerms(c, uid) {
+  const label = 'Portal login permissions';
+  const perms = await isapi(c, 'GET', '/ISAPI/Security/UserPermission');
+  const pb = (perms.body.match(/<UserPermission[\s>][\s\S]*?<\/UserPermission>/g) || []).find(b => Number(xmlVal(b, 'userID')) === uid);
+  if (!pb) return { label, ok: false, detail: 'could not read (' + errText(perms) + ')' };
+  const nb = pb.replace(/<remotePermission>([\s\S]*?)<\/remotePermission>/, (m, inner) => {
+    inner = inner.replace(/<(\w+)>(true|false)<\/\1>/g, (t, k) => `<${k}>${PORTAL_PERMS.includes(k)}</${k}>`);
+    return '<remotePermission>' + inner + '</remotePermission>';
+  });
+  const pr = await isapi(c, 'PUT', '/ISAPI/Security/UserPermission/' + xmlVal(pb, 'id'), '<?xml version="1.0" encoding="UTF-8"?>' + nb);
+  return { label, ok: okXml(pr), detail: okXml(pr) ? 'live view, controls, playback, settings, restart' : errText(pr) };
+}
+
 async function setupWebUser(c, adminPass, finalPass) {
   const steps = [];
   const users = await isapi(c, 'GET', '/ISAPI/Security/users');
@@ -526,7 +543,10 @@ async function setupWebUser(c, adminPass, finalPass) {
   }
   if (!ctx) {
     if (aSess.ok) plainReq(c.host, c.webPort, 'PUT', '/ISAPI/Security/sessionLogout', null, aSess.sess);
-    return [{ label: 'Website login', ok: false, detail: 'stopped before changing anything: ' + diag.join('; ') }];
+    const out = [{ label: 'Website login', ok: false, detail: 'stopped before changing anything: ' + diag.join('; ') }];
+    // The portal's login already exists on this camera: still upgrade what it's allowed to do.
+    if (u) out.push(await setPortalPerms(c, u.id));
+    return out;
   }
   let iv = newIv(), r;
   if (u) r = await isapi(wc0, 'PUT', '/ISAPI/Security/users/' + u.id + secQ(ctx, iv), userXmlSec(ctx, iv, u.id, 'webportal', adminPass, temp, u.inherent));
@@ -539,18 +559,7 @@ async function setupWebUser(c, adminPass, finalPass) {
   if (!okXml(r)) return [{ label: 'Website login', ok: false, detail: (u ? 'update' : 'create') + ' failed: ' + errText(r) }];
   steps.push({ label: 'Website login (webportal)', ok: true, detail: (ctx ? 'encrypted' : 'plain') + ' · ' + diag.join('; ') });
 
-  // Permissions: live view + PTZ only.
-  const perms = await isapi(c, 'GET', '/ISAPI/Security/UserPermission');
-  const pb = (perms.body.match(/<UserPermission[\s>][\s\S]*?<\/UserPermission>/g) || []).find(b => Number(xmlVal(b, 'userID')) === u.id);
-  if (pb) {
-    const nb = pb.replace(/<remotePermission>([\s\S]*?)<\/remotePermission>/, (m, inner) => {
-      inner = inner.replace(/>true</g, '>false<');
-      inner = inner.replace(/<preview>false<\/preview>/g, '<preview>true</preview>').replace(/<ptzControl>false<\/ptzControl>/g, '<ptzControl>true</ptzControl>');
-      return '<remotePermission>' + inner + '</remotePermission>';
-    });
-    const pr = await isapi(c, 'PUT', '/ISAPI/Security/UserPermission/' + xmlVal(pb, 'id'), '<?xml version="1.0" encoding="UTF-8"?>' + nb);
-    steps.push({ label: 'Permissions (live view + PTZ only)', ok: okXml(pr), detail: okXml(pr) ? 'set' : errText(pr) + ' (not critical)' });
-  } else steps.push({ label: 'Permissions (live view + PTZ only)', ok: false, detail: 'could not read (not critical)' });
+  steps.push(await setPortalPerms(c, u.id));
 
   // Activate: log in once as webportal and set the real password, like the camera's login page does.
   if (!ctx) { steps.push({ label: 'Activate login', ok: false, detail: 'skipped to avoid lockout (encryption could not be verified): ' + diag.join('; ') }); return steps; }
@@ -779,6 +788,13 @@ async function api(req, res, u, url) {
     db.users.forEach(x => { x.cameras = (x.cameras || []).filter(cid => cid !== id); });
     saveDb(); await g2r('DELETE', '/api/streams?src=' + encodeURIComponent(id)); await g2r('DELETE', '/api/streams?src=' + encodeURIComponent(id + '_hd'));
     return send(res, 200, { ok: true });
+  }
+  // Re-apply Cop On Top camera settings using the portal's own login (no Hikvision password needed).
+  if (p === '/api/admin/apply' && m === 'POST') {
+    const b = await readJson(req);
+    const c = db.cameras.find(x => x.id === b.id);
+    if (!c) return send(res, 404, { error: 'Camera not found.' });
+    return send(res, 200, { steps: [await setupClock(c), await setupOsd(c)] });
   }
   if (p === '/api/admin/diag' && m === 'POST') {
     const b = await readJson(req);

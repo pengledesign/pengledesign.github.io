@@ -451,7 +451,7 @@ function renderCams() {
       <td class="num">${esc(c.host)} · web ${c.webPort} · video ${c.rtspPort}</td>
       <td>${c.ptz ? 'Yes' : 'No'}${c.hdChannel ? ' · <span class="pill yes">HD</span>' : ''}</td>
       <td>${c.hasPass ? '<span class="pill yes">Set</span>' : '<span class="pill no">Missing</span>'}</td>
-      <td><div class="acts"><button class="btn btn-line btn-sm" data-a="test">Test</button><button class="btn btn-line btn-sm" data-a="diag">Login check</button><button class="btn btn-line btn-sm" data-a="edit">Edit</button><button class="btn btn-danger btn-sm" data-a="del">Delete</button></div><div class="test-out"></div></td>`;
+      <td><div class="acts"><button class="btn btn-line btn-sm" data-a="test">Test</button><button class="btn btn-line btn-sm" data-a="apply" title="Set the clock and the Cop On Top name on the video">Apply settings</button><button class="btn btn-line btn-sm" data-a="diag">Login check</button><button class="btn btn-line btn-sm" data-a="edit">Edit</button><button class="btn btn-danger btn-sm" data-a="del">Delete</button></div><div class="test-out"></div></td>`;
     tr.querySelector('[data-a="edit"]').onclick = () => openCam(c);
     tr.querySelector('[data-a="del"]').onclick = async () => {
       if (!confirm(`Delete the camera "${c.name}"? Clients will lose access to it.`)) return;
@@ -464,6 +464,14 @@ function renderCams() {
         const bits = [t.web ? '✅ web port open' : '❌ web port closed', t.video ? '✅ video port open' : '❌ video port closed',
           t.login === 'ok' ? '✅ login works' : t.login === 'rejected' ? '❌ camera rejected the login' : t.login === 'skipped' ? '' : '⚠️ login check: ' + t.login];
         out.innerHTML = bits.filter(Boolean).join('<br>');
+      } catch (e) { out.textContent = e.message; }
+      ev.target.disabled = false;
+    };
+    tr.querySelector('[data-a="apply"]').onclick = async (ev) => {
+      const out = tr.querySelector('.test-out'); ev.target.disabled = true; out.textContent = 'Applying…';
+      try {
+        const d = await call('POST', '/api/admin/apply', { id: c.id });
+        out.innerHTML = d.steps.map(x => (x.ok ? '✅ ' : '❌ ') + esc(x.label) + ' — ' + esc(x.detail)).join('<br>');
       } catch (e) { out.textContent = e.message; }
       ev.target.disabled = false;
     };
