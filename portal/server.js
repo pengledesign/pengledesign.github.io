@@ -533,12 +533,14 @@ async function setPortalPerms(c, uid) {
 
 async function setupWebUser(c, adminPass, finalPass) {
   const steps = [];
+  if (finalPass.length < 8 || finalPass.length > 16) return [{ label: 'Website login', ok: false, detail: "the portal's camera password must be 8 to 16 characters" }];
   const users = await isapi(c, 'GET', '/ISAPI/Security/users');
   if (users.status !== 200) return [{ label: 'Website login', ok: false, detail: 'could not read users: ' + errText(users) }];
   const blocks = users.body.match(/<User[\s>][\s\S]*?<\/User>/g) || [];
   const parsed = blocks.map(b => ({ id: Number(xmlVal(b, 'id')), name: xmlVal(b, 'userName'), inherent: xmlVal(b, 'inherent') }));
   let u = parsed.find(x => x.name === 'webportal');
-  const temp = 'Tmp' + crypto.randomBytes(6).toString('hex') + 'x9Q';
+  // Hikvision passwords are 8 to 16 characters; longer ones get cut off by the camera.
+  const temp = 'Tm' + crypto.randomBytes(5).toString('hex') + 'x9Q';
 
   // Work out how this camera wants user passwords sent, and prove it before changing anything.
   const diag = [];
