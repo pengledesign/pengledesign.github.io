@@ -484,20 +484,28 @@ async function configStream(c, ch, opts) {
   return okXml(p) ? { ok: true, detail: `${opts.width ? opts.width + '×' + opts.height + ', ' : ''}H.264, ${opts.fps} fps, ${opts.kbps} Kbps` } : { ok: false, detail: errText(p) };
 }
 
-// Set the camera clock from the internet (Arizona time, no daylight saving) so video timestamps are right.
+// Set the camera clock: first to our server's time right now (Arizona, no daylight saving),
+// then keep it right with an internet time server. NTP is given by IP address too, in case the
+// tower has no working DNS.
 async function setupClock(c) {
+  const az = new Date(Date.now() - 7 * 3600e3).toISOString().slice(0, 19) + '-07:00';
+  const t = await isapi(c, 'GET', '/ISAPI/System/time');
+  if (t.status !== 200) return { label: 'Clock', ok: false, detail: 'could not read (' + errText(t) + ')' };
+  let x = setTag(setTag(t.body, 'timeMode', 'manual'), 'timeZone', 'MST+7:00:00');
+  x = /<localTime>/.test(x) ? setTag(x, 'localTime', az) : x.replace('</timeMode>', '</timeMode><localTime>' + az + '</localTime>');
+  const setNow = okXml(await isapi(c, 'PUT', '/ISAPI/System/time', x));
   const ntp = await isapi(c, 'GET', '/ISAPI/System/time/ntpServers/1');
   let ntpOk = false;
   if (ntp.status === 200) {
-    let x = setTag(setTag(ntp.body, 'addressingFormatType', 'hostname'), 'hostName', 'pool.ntp.org');
-    if (!/<hostName>/.test(x)) x = x.replace(/<\/addressingFormatType>/, '</addressingFormatType><hostName>pool.ntp.org</hostName>');
-    ntpOk = okXml(await isapi(c, 'PUT', '/ISAPI/System/time/ntpServers/1', x));
+    let n = setTag(setTag(ntp.body, 'addressingFormatType', 'ipaddress'), 'ipAddress', '129.6.15.28');
+    if (!/<ipAddress>/.test(n)) n = n.replace('</addressingFormatType>', '</addressingFormatType><ipAddress>129.6.15.28</ipAddress>');
+    n = setTag(n, 'synchronizeInterval', '60');
+    ntpOk = okXml(await isapi(c, 'PUT', '/ISAPI/System/time/ntpServers/1', n));
   }
-  const t = await isapi(c, 'GET', '/ISAPI/System/time');
-  if (t.status !== 200) return { label: 'Clock', ok: false, detail: 'could not read (not critical)' };
-  const x = setTag(setTag(t.body, 'timeMode', ntpOk ? 'NTP' : 'manual'), 'timeZone', 'MST+7:00:00');
-  const ok = okXml(await isapi(c, 'PUT', '/ISAPI/System/time', x));
-  return { label: 'Clock', ok: ok && ntpOk, detail: ok && ntpOk ? 'internet time, Arizona' : (ntpOk ? 'time zone not saved' : 'internet time server not saved') + ' (not critical)' };
+  if (ntpOk) { const t2 = await isapi(c, 'GET', '/ISAPI/System/time'); if (t2.status === 200) await isapi(c, 'PUT', '/ISAPI/System/time', setTag(setTag(t2.body, 'timeMode', 'NTP'), 'timeZone', 'MST+7:00:00')); }
+  const chk = await isapi(c, 'GET', '/ISAPI/System/time');
+  const now = xmlVal(chk.body, 'localTime');
+  return { label: 'Clock', ok: setNow, detail: (setNow ? 'set to ' : 'could not set (' + errText(chk) + '), camera says ') + (now ? now.slice(0, 16).replace('T', ' ') : '?') + ' Arizona' + (ntpOk ? ', internet time on' : ', internet time not saved') };
 }
 
 // Burn "COP ON TOP" into the camera's own picture, so it shows in SD card recordings too.
