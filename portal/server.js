@@ -487,6 +487,20 @@ async function setupClock(c) {
   return { label: 'Clock', ok: ok && ntpOk, detail: ok && ntpOk ? 'internet time, Arizona' : (ntpOk ? 'time zone not saved' : 'internet time server not saved') + ' (not critical)' };
 }
 
+// Burn "COP ON TOP" into the camera's own picture, so it shows in SD card recordings too.
+async function setupOsd(c) {
+  const base = '/ISAPI/System/Video/inputs/channels/1/overlays/text';
+  const g = await isapi(c, 'GET', base + '/1');
+  let r;
+  if (g.status === 200 && /<TextOverlay/.test(g.body)) {
+    let x = setTag(setTag(g.body, 'enabled', 'true'), 'displayText', 'COP ON TOP');
+    r = await isapi(c, 'PUT', base + '/1', x);
+  } else {
+    r = await isapi(c, 'POST', base, '<?xml version="1.0" encoding="UTF-8"?><TextOverlay><id>1</id><enabled>true</enabled><positionX>16</positionX><positionY>32</positionY><displayText>COP ON TOP</displayText></TextOverlay>');
+  }
+  return { label: 'Name on video', ok: okXml(r), detail: okXml(r) ? '"COP ON TOP" burned into the picture' : errText(r) + ' (not critical)' };
+}
+
 async function setupWebUser(c, adminPass, finalPass) {
   const steps = [];
   const users = await isapi(c, 'GET', '/ISAPI/Security/users');
@@ -616,6 +630,7 @@ async function setupCamera(b) {
     steps.push({ label: 'HD stream', ok: s2.ok, detail: s2.detail });
     if (s2.ok) hd = 103;
     steps.push(await setupClock(admin));
+    steps.push(await setupOsd(admin));
     const ws = await setupWebUser(admin, admin.camPass, portalPass);
     steps.push(...ws);
     // If the login setup didn't finish, keep the camera's old working password instead of saving the new one.
