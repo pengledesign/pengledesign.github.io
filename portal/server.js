@@ -87,7 +87,7 @@ const publicUser = u => ({ id: u.id, name: u.name, username: u.username, role: u
 const tickerOut = c => c.ticker && c.ticker.on && c.ticker.text ? { text: c.ticker.text, style: c.ticker.style } : null;
 const aiReady = () => !!AI.key;
 const publicCam = c => ({ id: c.id, name: c.name, site: c.site, ptz: !!c.ptz, hd: !!c.hdChannel, ticker: tickerOut(c) });
-const adminCam = c => ({ id: c.id, name: c.name, site: c.site, host: c.host, webPort: c.webPort, rtspPort: c.rtspPort, channel: c.channel, hdChannel: c.hdChannel || null, ptz: !!c.ptz, camUser: c.camUser, hasPass: !!c.camPass, ticker: c.ticker || { on: false, text: '', style: 'label' } });
+const adminCam = c => ({ id: c.id, name: c.name, site: c.site, host: c.host, webPort: c.webPort, rtspPort: c.rtspPort, channel: c.channel, hdChannel: c.hdChannel || null, ptz: !!c.ptz, camUser: c.camUser, hasPass: !!c.camPass, alerts: alertCfg(c), alertLog: (c.alertLog || []).slice(0, 10), listening: (alertConns.get(c.id) || {}).status || '', ticker: c.ticker || { on: false, text: '', style: 'label' } });
 function camsFor(u) {
   return u.role === 'admin' ? db.cameras : db.cameras.filter(c => (u.cameras || []).includes(c.id));
 }
@@ -527,7 +527,7 @@ async function setupOsd(c) {
 // The portal's own camera login ("webportal") is a manager, not the admin: live view, camera
 // controls, playback, settings (clock, name on video) and restart. It can't change users or
 // passwords, so the camera's real admin password never needs to be stored.
-const PORTAL_PERMS = ['preview', 'ptzControl', 'playBack', 'parameterConfig', 'restartOrShutdown', 'logOrStateCheck'];
+const PORTAL_PERMS = ['preview', 'ptzControl', 'playBack', 'parameterConfig', 'restartOrShutdown', 'logOrStateCheck', 'alarmOutOrUpload'];
 async function setPortalPerms(c, uid) {
   const label = 'Portal login permissions';
   const perms = await isapi(c, 'GET', '/ISAPI/Security/UserPermission');
@@ -665,6 +665,7 @@ async function setupCamera(b) {
     if (s2.ok) hd = 103;
     steps.push(await setupClock(admin));
     steps.push(await setupOsd(admin));
+    steps.push(await setupMotion(admin));
     const ws = await setupWebUser(admin, admin.camPass, portalPass);
     steps.push(...ws);
     // If the login setup didn't finish, keep the camera's old working password instead of saving the new one.
@@ -781,6 +782,146 @@ async function runAiJob(job, c) {
   } catch (e) { job.status = 'error'; job.error = e.message; }
   setTimeout(() => aiJobs.delete(job.id), 30 * 60 * 1000);
 }
+
+
+// ---------------------------------------------------------------- motion alerts by email
+// The camera's own motion detector (built into the camera, not Hikvision's cloud) reports
+// events to us over a small always-open connection. We grab a snapshot, optionally ask the AI
+// whether there's really a person or vehicle in it, and email the people listed for that camera.
+const ALERT_DEFAULT = { on: false, emails: '', from: '18:00', to: '06:00', ai: true, cooldown: 5 };
+const alertCfg = c => Object.assign({}, ALERT_DEFAULT, c.alerts || {});
+const azMinutes = () => { const d = new Date(Date.now() - 7 * 3600e3); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
+const hm = t => { const [h, m] = String(t).split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+function inHours(a) { const n = azMinutes(), f = hm(a.from), t = hm(a.to); return f === t ? true : f < t ? n >= f && n < t : n >= f || n < t; }
+const alertConns = new Map(); // camera id -> { req, stop }
+const lastAlert = new Map();
+
+async function snapshot(c) {
+  const r = await isapiBin(c, '/ISAPI/Streaming/channels/' + (c.hdChannel || 101) + '/picture');
+  return r && r.length > 2000 ? r : null;
+}
+// Same as isapi() but returns the raw bytes (for pictures).
+function isapiBin(c, pth) {
+  return new Promise(resolve => {
+    const go = (auth) => {
+      const r = http.request({ host: c.host, port: c.webPort, path: pth, method: 'GET', timeout: 15000, headers: auth ? { Authorization: auth } : {} }, res => {
+        const list = authHeaders(res);
+        if (res.statusCode === 401 && !auth && list.length) { res.resume(); const dig = pickDigest(list); return dig ? go(digestHeader(dig, 'GET', pth, c.camUser || '', c.camPass || '')) : resolve(null); }
+        const ch = []; res.on('data', d => ch.push(d)); res.on('end', () => resolve(res.statusCode === 200 ? Buffer.concat(ch) : null));
+      });
+      r.on('timeout', () => r.destroy(new Error('timeout')));
+      r.on('error', () => resolve(null));
+      r.end();
+    };
+    go(null);
+  });
+}
+async function aiConfirm(img) {
+  if (!AI.key) return { yes: true, why: '' };
+  const r = await claude([{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img.toString('base64') } },
+    { type: 'text', text: 'Security camera snapshot from a construction site or lot. Is there a person or a vehicle clearly in this picture? Reply with JSON only: {"yes":true,"what":"one short phrase, like: man in dark hoodie by the gate"}. Ignore shadows, lights, rain, bugs and moving plants.' }]);
+  if (r.error) return { yes: true, why: '(AI check failed: ' + r.error + ')' };
+  try { const j = JSON.parse((r.text.match(/\{[\s\S]*\}/) || ['{}'])[0]); return { yes: !!j.yes, why: String(j.what || '').slice(0, 120) }; } catch { return { yes: true, why: '' }; }
+}
+function logAlert(c, entry) {
+  c.alertLog = [Object.assign({ at: new Date().toISOString() }, entry)].concat(c.alertLog || []).slice(0, 30);
+  saveDb();
+}
+async function fireAlert(c, kind, test) {
+  const a = alertCfg(c);
+  const to = a.emails.split(/[\s,;]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
+  if (!to.length) return { ok: false, why: 'no email addresses set for this camera' };
+  if (!test) {
+    const last = lastAlert.get(c.id) || 0;
+    if (Date.now() - last < a.cooldown * 60000) return { ok: false, why: 'cooldown' };
+    lastAlert.set(c.id, Date.now());
+  }
+  const img = await snapshot(c);
+  let why = '';
+  if (a.ai && img && !test) {
+    const v = await aiConfirm(img);
+    if (!v.yes) { lastAlert.set(c.id, 0); logAlert(c, { kind, sent: false, note: 'AI saw no person or vehicle' }); return { ok: false, why: 'AI saw no person or vehicle' }; }
+    why = v.why;
+  }
+  const when = new Date(Date.now() - 7 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
+  const title = test ? 'Test alert' : (why ? 'Activity: ' + why : 'Motion detected');
+  const html = mailHtml(title, `${esc(c.name)} at <b>${esc(c.site)}</b>${img ? '. Snapshot attached.' : '.'}`,
+    [['Camera', c.name], ['Site', c.site], ['Time (Arizona)', when], ['What', test ? 'Test from the Manage page' : (why || kind)]],
+    'Open the portal to watch live or play back: <a href="https://copontop.net/portal/">copontop.net/portal</a>');
+  const msg = { to, subject: (test ? 'TEST · ' : '🚨 ') + c.site + ' · ' + c.name + ' · ' + when.slice(11), html };
+  if (img) msg.attachments = [{ filename: 'snapshot.jpg', content: img.toString('base64') }];
+  const r = await sendMail(msg);
+  if (!test) logAlert(c, { kind, sent: r.ok, note: r.ok ? (why || 'motion') : r.why });
+  return r.ok ? { ok: true, to: to.join(', '), img: !!img } : { ok: false, why: r.why };
+}
+// Keep one event connection open per camera that has alerts on, only during its alert hours.
+function listen(c) {
+  if (alertConns.has(c.id)) return;
+  const st = { stop: false, req: null };
+  alertConns.set(c.id, st);
+  const pth = '/ISAPI/Event/notification/alertStream';
+  const open = (auth) => {
+    if (st.stop) return;
+    const r = http.request({ host: c.host, port: c.webPort, path: pth, method: 'GET', headers: auth ? { Authorization: auth } : {} }, res => {
+      const list = authHeaders(res);
+      if (res.statusCode === 401 && !auth && list.length) { res.resume(); const dig = pickDigest(list); return dig ? open(digestHeader(dig, 'GET', pth, c.camUser || '', c.camPass || '')) : retry(); }
+      if (res.statusCode !== 200) { st.status = 'camera said ' + res.statusCode; res.resume(); return retry(); }
+      st.status = 'listening'; st.since = Date.now();
+      let buf = '';
+      res.setEncoding('latin1');
+      res.on('data', d => {
+        buf += d; if (buf.length > 200000) buf = buf.slice(-50000);
+        let m;
+        while ((m = buf.match(/<EventNotificationAlert[\s\S]*?<\/EventNotificationAlert>/))) {
+          buf = buf.slice(m.index + m[0].length);
+          const type = xmlVal(m[0], 'eventType'), state = xmlVal(m[0], 'eventState');
+          if (state === 'active' && /VMD|fielddetection|linedetection|regionEntrance|intrusion/i.test(type)) {
+            const cam = db.cameras.find(x => x.id === c.id);
+            if (cam && alertCfg(cam).on && inHours(alertCfg(cam))) fireAlert(cam, type).catch(() => {});
+          }
+        }
+      });
+      res.on('end', retry); res.on('error', retry);
+    });
+    r.on('error', e => { st.status = e.message; retry(); });
+    r.setTimeout(120000, () => r.destroy(new Error('no heartbeat')));
+    st.req = r; r.end();
+  };
+  let waiting = false;
+  const retry = () => { if (st.stop || waiting) return; waiting = true; setTimeout(() => { waiting = false; open(null); }, 30000); };
+  open(null);
+}
+function unlisten(id) { const st = alertConns.get(id); if (!st) return; st.stop = true; try { st.req && st.req.destroy(); } catch {} alertConns.delete(id); }
+function syncAlerts() {
+  for (const c of db.cameras) {
+    const a = alertCfg(c);
+    // Start a few minutes early so it's connected when the hours begin.
+    const want = a.on && (inHours(a) || inHours({ from: String(Math.floor((hm(a.from) + 1435) % 1440 / 60)).padStart(2, '0') + ':' + String((hm(a.from) + 1435) % 60).padStart(2, '0'), to: a.to }));
+    if (want) listen(c); else unlisten(c.id);
+  }
+  for (const id of alertConns.keys()) if (!db.cameras.find(c => c.id === id)) unlisten(id);
+}
+// Turn on the camera's motion detector and make it report to "the surveillance center" (us).
+async function setupMotion(c) {
+  const base = '/ISAPI/System/Video/inputs/channels/1/motionDetection';
+  const g = await isapi(c, 'GET', base);
+  if (g.status !== 200) return { label: 'Motion detection', ok: false, detail: errText(g) + ' (not critical)' };
+  const on = okXml(await isapi(c, 'PUT', base, setTag(g.body, 'enabled', 'true')));
+  const t = await isapi(c, 'GET', '/ISAPI/Event/triggers/VMD-1');
+  let linked = false;
+  if (t.status === 200) {
+    if (/<notificationMethod>center<\/notificationMethod>/.test(t.body)) linked = true;
+    else {
+      const add = '<EventTriggerNotification><id>center</id><notificationMethod>center</notificationMethod><notificationRecurrence>beginning</notificationRecurrence></EventTriggerNotification>';
+      const body = /<EventTriggerNotificationList\s*\/>/.test(t.body) ? t.body.replace(/<EventTriggerNotificationList\s*\/>/, '<EventTriggerNotificationList>' + add + '</EventTriggerNotificationList>')
+        : t.body.replace('</EventTriggerNotificationList>', add + '</EventTriggerNotificationList>');
+      linked = okXml(await isapi(c, 'PUT', '/ISAPI/Event/triggers/VMD-1', body));
+    }
+  }
+  return { label: 'Motion detection', ok: on && linked, detail: on ? (linked ? 'on, reports to the portal' : 'on, but could not link it to the portal') : 'could not turn on' };
+}
+setInterval(syncAlerts, 60000);
+setTimeout(syncAlerts, 5000);
 
 // ---------------------------------------------------------------- API
 async function api(req, res, u, url) {
@@ -949,10 +1090,15 @@ async function api(req, res, u, url) {
       channel: port(b.channel) || 102, hdChannel: port(b.hdChannel), ptz: !!b.ptz, camUser: clean(b.camUser, 40),
     });
     if (b.camPass) cam.camPass = String(b.camPass).slice(0, 100);
+    if (b.alerts && typeof b.alerts === 'object') {
+      const t = v => /^\d{2}:\d{2}$/.test(String(v)) ? String(v) : null;
+      cam.alerts = { on: !!b.alerts.on, emails: clean(b.alerts.emails, 400), from: t(b.alerts.from) || '18:00', to: t(b.alerts.to) || '06:00', ai: b.alerts.ai !== false, cooldown: Math.max(1, Math.min(120, Number(b.alerts.cooldown) || 5)) };
+    }
     if (b.ticker && typeof b.ticker === 'object') cam.ticker = { on: !!b.ticker.on, text: clean(b.ticker.text, 120), style: b.ticker.style === 'big' ? 'big' : 'label' };
     if (!existing) db.cameras.push(cam);
     saveDb();
     await pushStream(cam);
+    unlisten(cam.id); syncAlerts();
     return send(res, 200, { ok: true, id: cam.id });
   }
   if (p === '/api/admin/cameras' && m === 'DELETE') {
@@ -962,12 +1108,19 @@ async function api(req, res, u, url) {
     saveDb(); await g2r('DELETE', '/api/streams?src=' + encodeURIComponent(id)); await g2r('DELETE', '/api/streams?src=' + encodeURIComponent(id + '_hd'));
     return send(res, 200, { ok: true });
   }
+  if (p === '/api/admin/test-alert' && m === 'POST') {
+    const b = await readJson(req);
+    const c = db.cameras.find(x => x.id === b.id);
+    if (!c) return send(res, 404, { error: 'Camera not found.' });
+    if (!MAIL.key) return send(res, 400, { error: 'Email is not connected on this portal yet.' });
+    return send(res, 200, await fireAlert(c, 'test', true));
+  }
   // Re-apply Cop On Top camera settings using the portal's own login (no Hikvision password needed).
   if (p === '/api/admin/apply' && m === 'POST') {
     const b = await readJson(req);
     const c = db.cameras.find(x => x.id === b.id);
     if (!c) return send(res, 404, { error: 'Camera not found.' });
-    return send(res, 200, { steps: [await setupClock(c), await setupOsd(c)] });
+    return send(res, 200, { steps: [await setupClock(c), await setupOsd(c), await setupMotion(c)] });
   }
   if (p === '/api/admin/diag' && m === 'POST') {
     const b = await readJson(req);

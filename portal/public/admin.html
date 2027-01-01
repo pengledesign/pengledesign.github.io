@@ -12,6 +12,7 @@
 .tick-box{display:grid;gap:8px;padding:12px;border:1px dashed var(--p-line,#c9d0e0);border-radius:6px}
 .tick-row{display:grid;grid-template-columns:220px minmax(0,1fr);gap:10px}
 .tick-row .grow{min-width:0}
+.al-row{grid-template-columns:1fr 1fr 1.4fr}
 .tick-presets{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 @media (max-width:640px){.tick-row{grid-template-columns:1fr}}
 </style>
@@ -99,6 +100,17 @@
       <label for="cPass">Hikvision "webportal" password<input id="cPass" type="password" autocomplete="new-password">
         <span class="hint" id="cPassHint">The password for the webportal user on the camera.</span></label>
       <label class="check full" for="cPtz"><input type="checkbox" id="cPtz" checked> This camera can pan, tilt and zoom</label>
+      <div class="full tick-box">
+        <label class="check" for="cAlOn"><input type="checkbox" id="cAlOn"> Email alerts when this camera sees something</label>
+        <label for="cAlEm">Send to (emails, separated by commas)<input id="cAlEm" maxlength="400" placeholder="ken@cop-on-top.com, siteboss@client.com"></label>
+        <div class="tick-row al-row">
+          <label for="cAlFrom">From<input type="time" id="cAlFrom" value="18:00"></label>
+          <label for="cAlTo">Until<input type="time" id="cAlTo" value="06:00"></label>
+          <label for="cAlCd">At most one email every<select id="cAlCd"><option value="2">2 min</option><option value="5" selected>5 min</option><option value="10">10 min</option><option value="30">30 min</option></select></label>
+        </div>
+        <label class="check" for="cAlAi"><input type="checkbox" id="cAlAi" checked> Only for people or vehicles (AI checks the snapshot first, about a penny each)</label>
+        <div class="tick-presets"><button type="button" class="btn btn-line btn-sm" id="alTest">Send a test alert</button><span class="hint" id="alMsg">Times are Arizona time. Alerts include a snapshot.</span></div>
+      </div>
       <div class="full tick-box">
         <label class="check" for="cTickOn"><input type="checkbox" id="cTickOn"> Show scrolling text over this camera</label>
         <div class="tick-row">
@@ -486,6 +498,13 @@ function renderCams() {
     cr.appendChild(tr);
   }
 }
+$('alTest').onclick = async () => {
+  const id = editCam && editCam.id; if (!id) return;
+  $('alTest').disabled = true; $('alMsg').textContent = 'Sending… (save first if you just changed the emails)';
+  try { const r = await call('POST', '/api/admin/test-alert', { id }); $('alMsg').textContent = r.ok ? 'Sent to ' + r.to + (r.img ? ' with a snapshot.' : ' (no snapshot, camera did not send one).') : 'Not sent: ' + r.why; }
+  catch (e) { $('alMsg').textContent = e.message; }
+  $('alTest').disabled = false;
+};
 $('tpLabel').onclick = () => { $('cTickText').value = [$('cName').value, $('cSite').value].filter(Boolean).join(' · '); $('cTickStyle').value = 'label'; $('cTickOn').checked = true; };
 $('tpDemo').onclick = () => { $('cTickText').value = 'DEMO CAMERA · COP ON TOP · NOT FOR USE'; $('cTickStyle').value = 'big'; $('cTickOn').checked = true; };
 function openCam(c) {
@@ -496,6 +515,9 @@ function openCam(c) {
   $('cWeb').value = c ? c.webPort : ''; $('cRtsp').value = c ? c.rtspPort : '';
   $('cUser').value = c ? c.camUser : 'webportal'; $('cPass').value = '';
   $('cPassHint').textContent = c && c.hasPass ? 'Leave blank to keep the current password.' : 'The password for the webportal user on the camera.';
+  const al = (c && c.alerts) || { on: false, emails: '', from: '18:00', to: '06:00', ai: true, cooldown: 5 };
+  $('cAlOn').checked = !!al.on; $('cAlEm').value = al.emails || ''; $('cAlFrom').value = al.from; $('cAlTo').value = al.to; $('cAlAi').checked = al.ai !== false; $('cAlCd').value = String(al.cooldown || 5);
+  $('alTest').hidden = !c; $('alMsg').textContent = c && c.alertLog && c.alertLog.length ? 'Last: ' + new Date(c.alertLog[0].at).toLocaleString() + ' · ' + (c.alertLog[0].sent ? 'sent' : 'not sent') + ' · ' + c.alertLog[0].note : 'Times are Arizona time. Alerts include a snapshot.';
   const tk = (c && c.ticker) || { on: false, text: '', style: 'label' };
   $('cTickOn').checked = !!tk.on; $('cTickText').value = tk.text || ''; $('cTickStyle').value = tk.style === 'big' ? 'big' : 'label';
   $('cPtz').checked = c ? c.ptz : true; $('cChan').value = c ? c.channel : 102; $('cHd').value = c ? (c.hdChannel || '') : 103;
@@ -508,6 +530,7 @@ $('camForm').onsubmit = async ev => {
   try {
     await call('POST', '/api/admin/cameras', { id: editCam && editCam.id, name: $('cName').value, site: $('cSite').value, host: $('cHost').value,
       webPort: $('cWeb').value, rtspPort: $('cRtsp').value, camUser: $('cUser').value, camPass: $('cPass').value, ptz: $('cPtz').checked, channel: $('cChan').value, hdChannel: $('cHd').value,
+      alerts: { on: $('cAlOn').checked, emails: $('cAlEm').value, from: $('cAlFrom').value, to: $('cAlTo').value, ai: $('cAlAi').checked, cooldown: $('cAlCd').value },
       ticker: { on: $('cTickOn').checked, text: $('cTickText').value, style: $('cTickStyle').value } });
     $('camForm').hidden = true; toast('Camera saved'); await load();
   } catch (e) { $('camErr').textContent = e.message; $('camErr').hidden = false; }
