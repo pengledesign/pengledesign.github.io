@@ -15,6 +15,10 @@ if [ ! -x /usr/local/bin/go2rtc ] || ! id cotportal >/dev/null 2>&1; then
   echo "Run the regular install first, then this one."; exit 1
 fi
 
+echo "==> Tools"
+command -v ffmpeg >/dev/null 2>&1 || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg >/dev/null; }
+echo "    ffmpeg $(ffmpeg -version 2>/dev/null | head -1 | cut -d' ' -f3)"
+
 echo "==> Getting the test portal code"
 if [ -d "$APP/.git" ]; then
   git -C "$APP" fetch -q --depth 1 origin "$BRANCH" && git -C "$APP" reset -q --hard FETCH_HEAD
@@ -67,6 +71,7 @@ Environment=COT_DATA=$DATA
 Environment=COT_PORT=3001
 Environment=COT_G2R_PORT=1985
 Environment="COT_BANNER=Test portal · not the real one"
+EnvironmentFile=-/etc/cop-on-top/ai.env
 ExecStart=/usr/bin/node $APP/portal/server.js
 Restart=always
 RestartSec=3
