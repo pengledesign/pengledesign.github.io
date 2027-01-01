@@ -9,6 +9,13 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Saira:wght@600;700&display=swap">
 <link rel="stylesheet" href="/portal/portal.css">
 <script type="module" src="/portal/vendor/video-stream.js"></script>
+<style>
+.nye{position:absolute;left:0;right:0;top:10%;z-index:5;pointer-events:none;overflow:hidden;white-space:nowrap}
+.nye span{display:inline-block;padding-left:100%;animation:nye 14s linear infinite;font:900 clamp(18px,3.4vw,38px)/1.1 Saira,Inter,Arial,sans-serif;letter-spacing:.04em;color:#ECF20C;
+  text-shadow:0 0 6px #000,2px 2px 0 #121C3F,-2px -2px 0 #121C3F,0 0 18px rgba(236,242,12,.7)}
+@keyframes nye{from{transform:translateX(0)}to{transform:translateX(-100%)}}
+@media (prefers-reduced-motion:reduce){.nye span{animation-duration:40s}}
+</style>
 </head>
 <body>
 <div class="console">
@@ -40,6 +47,7 @@
       <p class="hd-note" id="hdNote" hidden>HD uses about 3 times the data. It switches back to Standard in <span id="hdLeft">5:00</span>.</p>
       <div class="stage-body">
         <div class="viewer" id="viewer">
+          <div class="nye" id="nye" hidden><span>🎆 HAPPY NEW YEAR, KEN! 🎉 &nbsp; 2027: THE YEAR OF THE TOWER &nbsp; 🗼 &nbsp; COP ON TOP IS WATCHING… RESPONSIBLY &nbsp; 👀 &nbsp; NO ONE PARTIES HARDER THAN A SOLAR CAMERA &nbsp; ☀️📹 &nbsp; WE DON'T CARE ABOUT BEING THE BIGGEST, WE CARE ABOUT BEING THE BEST &nbsp; 🥳</span></div>
           <div class="overlay" id="ov"><div><div class="spinner"></div><strong>Connecting</strong>Starting the live feed…</div></div>
         </div>
         <div class="rail">
@@ -197,8 +205,11 @@ function tickHd() {
 setInterval(tickHd, 1000);
 document.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => { if (b.dataset.q !== quality) setQuality(b.dataset.q); }));
 
+// ---------- New Year's marquee, Dec 31 to Jan 2 only
+{ const d = new Date(), md = (d.getMonth() + 1) * 100 + d.getDate(); if (md >= 1231 || md <= 102) $('nye').hidden = false; }
+
 // ---------- PTZ
-let moveTimer = 0, moveDir = null, activeBtn = null;
+let moveTimer = 0, moveDir = null, activeBtn = null, moveStart = 0, stopLater = 0;
 function vec(dir) {
   const s = Number($('speed').value) * 20;
   return { left: [-s, 0, 0], right: [s, 0, 0], up: [0, s, 0], down: [0, -s, 0], zin: [0, 0, s], zout: [0, 0, -s] }[dir];
@@ -212,14 +223,18 @@ async function ptz(body) {
 }
 function startMove(dir, btn) {
   if (!cur || !cur.ptz) return;
-  stopMove();
+  clearTimeout(stopLater); stopMove(true);
+  moveStart = Date.now();
   moveDir = dir; activeBtn = btn || null; if (activeBtn) activeBtn.classList.add('active');
   const [pan, tilt, zoom] = vec(dir);
   ptz({ action: 'move', pan, tilt, zoom });
   moveTimer = setInterval(() => ptz({ action: 'move', pan, tilt, zoom }), 700);
 }
-function stopMove() {
+// A quick tap still nudges the camera: keep moving for at least half a second.
+function stopMove(now) {
   if (!moveDir) return;
+  const left = 500 - (Date.now() - moveStart);
+  if (now !== true && left > 0) { clearTimeout(stopLater); stopLater = setTimeout(() => stopMove(true), left); return; }
   clearInterval(moveTimer); moveDir = null;
   if (activeBtn) activeBtn.classList.remove('active'); activeBtn = null;
   ptz({ action: 'stop' });
