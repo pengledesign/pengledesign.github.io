@@ -12,6 +12,10 @@
 .tick-box{display:grid;gap:8px;padding:12px;border:1px dashed var(--p-line,#c9d0e0);border-radius:6px}
 .tick-row{display:grid;grid-template-columns:220px minmax(0,1fr);gap:10px}
 .tick-row .grow{min-width:0}
+.hold-box{display:grid;gap:8px;padding:12px;border:1px dashed var(--secure-lt,#D8DEF1);border-radius:6px}
+.hold-state{margin:0;font-size:14px;font-weight:600;color:var(--navy,#121C3F)}.hold-state.on{color:#B42318}
+.hold-btns{display:flex;gap:8px;flex-wrap:wrap}
+.hold-badge{display:inline-block;margin-top:4px;background:#FEF3F2;color:#B42318;border:1px solid #F3C1BC;border-radius:4px;font:700 11px Inter,Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase;padding:3px 7px}
 .al-row{grid-template-columns:1fr 1fr 1.4fr}
 .tick-presets{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 @media (max-width:640px){.tick-row{grid-template-columns:1fr}}
@@ -162,6 +166,15 @@
     <label for="eUser">Username<input id="eUser" autocapitalize="none" spellcheck="false" required></label>
     <label for="ePass">New password<span class="pw-row"><input id="ePass" autocomplete="off" spellcheck="false" placeholder="Leave blank to keep the current one"><button type="button" class="btn btn-line btn-sm" id="eGen">Random</button></span></label>
     <label for="eRole">Access<select id="eRole"><option value="client">Client (only their cameras)</option><option value="admin">Admin (everything)</option></select></label>
+    <div class="hold-box" id="eHoldBox" hidden>
+      <p class="hold-state" id="eHoldState"></p>
+      <div class="hold-btns">
+        <button type="button" class="btn btn-line btn-sm" id="eHoldBill">Pause: billing</button>
+        <button type="button" class="btn btn-line btn-sm" id="eHoldTech">Pause: technical issue</button>
+        <button type="button" class="btn btn-blue btn-sm" id="eHoldOff" hidden>Turn access back on</button>
+      </div>
+      <span class="hint">They can still log in, but see a message instead of their cameras. Nothing is deleted.</span>
+    </div>
     <p class="err" id="eErr" hidden></p>
     <div class="row-end"><button class="btn btn-blue" type="submit" id="eSave" value="save">Save</button><button class="btn btn-line" type="button" id="eCancel">Cancel</button></div>
   </form>
@@ -252,6 +265,7 @@ function renderClients() {
       <div class="drop" aria-label="Cameras this client can see"></div>
       <label class="add-row"><span class="sr">Add a camera</span><select><option value="">+ Add a camera…</option></select></label>`;
     card.querySelector('h3').textContent = u.name;
+    if (u.hold) { const bd = document.createElement('span'); bd.className = 'hold-badge'; bd.textContent = u.hold === 'billing' ? 'Paused · billing' : 'Paused · technical'; card.querySelector('h3').after(bd); }
     card.querySelector('b').textContent = u.username;
     const drop = card.querySelector('.drop');
     const mine = (u.cameras || []).map(camById).filter(Boolean);
@@ -322,8 +336,25 @@ function openEdit(u, asAdmin) {
   $('eRole').value = u ? u.role : (asAdmin ? 'admin' : 'client');
   $('eRole').disabled = !!(u && u.id === data.me);
   $('eErr').hidden = true;
+  showHold(u);
   $('editDlg').showModal(); $('eName').focus();
 }
+const HOLD_TXT = { billing: 'Paused for billing. They see: "contact your accounts payable or call 602-699-4400."', tech: 'Paused for a technical issue. They see: "cameras temporarily offline for maintenance."' };
+function showHold(u) {
+  const isClient = u && u.role !== 'admin';
+  $('eHoldBox').hidden = !isClient; if (!isClient) return;
+  $('eHoldState').textContent = u.hold ? HOLD_TXT[u.hold] : 'Access is on.';
+  $('eHoldState').className = 'hold-state' + (u.hold ? ' on' : '');
+  $('eHoldBill').hidden = u.hold === 'billing'; $('eHoldTech').hidden = u.hold === 'tech'; $('eHoldOff').hidden = !u.hold;
+}
+async function setHold(h) {
+  if (!editUser) return;
+  try { const r = await call('POST', '/api/admin/users/hold', { id: editUser.id, hold: h }); editUser.hold = r.hold; showHold(editUser); await load(); toast(r.hold ? 'Access paused for ' + editUser.name : 'Access back on for ' + editUser.name); }
+  catch (e) { $('eErr').textContent = e.message; $('eErr').hidden = false; }
+}
+$('eHoldBill').onclick = () => setHold('billing');
+$('eHoldTech').onclick = () => setHold('tech');
+$('eHoldOff').onclick = () => setHold(null);
 $('eGen').onclick = () => { $('ePass').value = makePassword(); $('ePass').select(); };
 $('eCancel').onclick = () => $('editDlg').close();
 $('editForm').onsubmit = async ev => {

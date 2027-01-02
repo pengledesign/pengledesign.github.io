@@ -82,13 +82,15 @@ function readJson(req) {
     req.on('error', reject);
   });
 }
-const publicUser = u => ({ id: u.id, name: u.name, username: u.username, role: u.role, cameras: u.cameras || [] });
+const publicUser = u => ({ id: u.id, name: u.name, username: u.username, role: u.role, cameras: u.cameras || [], hold: u.role === 'admin' ? null : (u.hold || null) });
 // Scrolling text over the video, set per camera by an admin. style: 'label' (small strip) or 'big' (demo watermark).
 const tickerOut = c => c.ticker && c.ticker.on && c.ticker.text ? { text: c.ticker.text, style: c.ticker.style } : null;
 const aiReady = () => !!AI.key;
 const publicCam = c => ({ id: c.id, name: c.name, site: c.site, ptz: !!c.ptz, hd: !!c.hdChannel, ticker: tickerOut(c) });
 const adminCam = c => ({ id: c.id, name: c.name, site: c.site, host: c.host, webPort: c.webPort, rtspPort: c.rtspPort, channel: c.channel, hdChannel: c.hdChannel || null, ptz: !!c.ptz, camUser: c.camUser, hasPass: !!c.camPass, alerts: alertCfg(c), alertLog: (c.alertLog || []).slice(0, 10), listening: (alertConns.get(c.id) || {}).status || '', ticker: c.ticker || { on: false, text: '', style: 'label' } });
+// A client on hold (billing or technical) can still log in but sees no cameras.
 function camsFor(u) {
+  if (u.role !== 'admin' && u.hold) return [];
   return u.role === 'admin' ? db.cameras : db.cameras.filter(c => (u.cameras || []).includes(c.id));
 }
 const clean = (v, max = 80) => String(v == null ? '' : v).trim().slice(0, max);
@@ -1176,6 +1178,14 @@ async function api(req, res, u, url) {
     if (b.password && existing) for (const [tok, s] of sessions) if (s.uid === user.id && user.id !== u.id) sessions.delete(tok);
     saveDb();
     return send(res, 200, { ok: true, id: user.id });
+  }
+  if (p === '/api/admin/users/hold' && m === 'POST') {
+    const b = await readJson(req);
+    const user = db.users.find(x => x.id === b.id);
+    if (!user || user.role === 'admin') return send(res, 404, { error: 'Client not found.' });
+    user.hold = b.hold === 'billing' || b.hold === 'tech' ? b.hold : null;
+    saveDb();
+    return send(res, 200, { ok: true, hold: user.hold });
   }
   if (p === '/api/admin/users' && m === 'DELETE') {
     const id = url.searchParams.get('id');

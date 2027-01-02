@@ -146,6 +146,16 @@ async function init() {
   if (!me) { location.href = '/portal/login'; return; }
   $('name').textContent = me.name;
   if (me.role === 'admin') { $('role').hidden = false; $('adminLink').hidden = false; $('setHome').hidden = false; }
+  if (me.hold) {
+    $('camName').textContent = me.hold === 'billing' ? 'Access paused' : 'Cameras offline';
+    $('camSite').textContent = '';
+    $('mode').hidden = true; $('quality').hidden = true;
+    overlay(me.hold === 'billing'
+      ? '<strong>Your camera access is paused</strong>Please contact your company\'s accounts payable, or call Cop On Top at <a href="tel:6026994400" style="color:#ECF20C">602-699-4400</a>.'
+      : '<strong>Cameras temporarily offline</strong>We\'re working on a technical issue with your cameras and will have them back soon. Questions? Call <a href="tel:6026994400" style="color:#ECF20C">602-699-4400</a>.');
+    setLive('idle', me.hold === 'billing' ? 'Paused' : 'Offline');
+    return;
+  }
   cams = await fetch('/api/cameras').then(r => r.json());
   renderList();
   if (!cams.length) {
